@@ -261,6 +261,8 @@ if out.Status == g.Suspended {
 
 ### Debugging and dispatch
 
+- [Inspection](docs/inspection.md): `InspectWith` shows where a workflow is
+  waiting. Local variables and tool arguments are opt-in.
 - [Replay and branching](docs/replay.md): record the source and ordered
   tool results with `Record`. Use `Replay` to verify the run or `Branch` to
   try a different answer under a fresh run ID. Neither dispatches tools.
