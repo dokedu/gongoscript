@@ -104,6 +104,54 @@ semantics or a resource limit is close, the full interpreter runs the script
 from the start. Only operations without external effects can run before
 that fallback. Suspendable programs always use the full interpreter.
 
+## Lazy tool namespaces
+
+For a large catalog, register one namespace. Reading a property extends a
+path inside the VM. Only a call asks the host to resolve it. For example,
+given a `map[string]g.Host` named `catalog`:
+
+```go
+rt := g.New(g.WithNamespace("tools", g.Namespace{
+    Keys: func(path []string) []string {
+        if len(path) == 0 {
+            return slices.Sorted(maps.Keys(catalog))
+        }
+        return nil
+    },
+    Resolve: func(path []string) (g.Host, error) {
+        if len(path) == 1 {
+            if tool, ok := catalog[path[0]]; ok {
+                return tool, nil
+            }
+        }
+        return g.Host{}, fmt.Errorf("unknown tool: %q", path)
+    },
+}))
+```
+
+`tools.tool9999()` resolves just `["tool9999"]`. `Object.keys(tools)` and
+`for...in` call `Keys` without resolving any functions. Omit `Keys` to
+return an empty list. A path can be saved before it exists, so check access
+in `Resolve` on every call. Returning an error throws a JavaScript exception.
+Both callbacks run synchronously. Keep them fast and safe for concurrent
+use. An idempotent retry resolves the same path again after restoration.
+
+For durable workflows, `g.WithExternalNamespace("tools")` needs no catalog
+in the worker. Use `Start` and `ResumeWith` as below. The script can call
+any path under `tools`. **Authorize the exact `Request.Root` and
+`Request.Path` before dispatch**, since `Name` is a dotted display label:
+
+| JavaScript | Root | Path |
+| --- | --- | --- |
+| `tools.github.issues.create()` | `tools` | `["github", "issues", "create"]` |
+| `tools["github.issues"].create()` | `tools` | `["github.issues", "create"]` |
+
+The catalog size doesn't count toward `MaxHostCalls`. Each call attempt
+and each invocation of `Keys` does. For example, the
+[10,000-request test](namespace_test.go) raises the default 1,024-call
+limit explicitly. Saving a tool reference stores the path, while outstanding
+requests also retain their arguments.
+
 ## Durable workflows (experimental)
 
 Declare external tools by name. The script sees promise-returning functions,

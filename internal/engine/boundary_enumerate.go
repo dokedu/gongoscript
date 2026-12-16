@@ -31,6 +31,9 @@ func (m *machine) boundarySource(v value, site string) {
 }
 
 func (m *machine) enumerableKeys(v value) []string {
+	if v.lazyNamespace() {
+		return m.namespaceKeys(v)
+	}
 	if v.K == "string" {
 		m.charge(24 * len(v.S))
 		keys := make([]string, len(jsstring.Encode(v.S)))

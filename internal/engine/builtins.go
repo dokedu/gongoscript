@@ -48,7 +48,12 @@ func (m *machine) init() (err error) {
 	m.Heap[o.Props["JSON"].R].hidden("Symbol.toStringTag", str("JSON"))
 	m.Heap[o.Props["Math"].R].put("PI", num(math.Pi))
 	for _, name := range names(m.hosts) {
-		if h := m.hosts[name]; h.External && (h.Fn != nil || !h.Async) {
+		h := m.hosts[name]
+		if h.Namespace != nil {
+			if h.Fn != nil || h.Idempotent || h.Async != h.External || (h.Namespace.Resolve == nil) != h.External {
+				return fmt.Errorf("invalid namespace %q", name)
+			}
+		} else if h.External && (h.Fn != nil || !h.Async) {
 			return fmt.Errorf("invalid external %q", name)
 		} else if !h.External && h.Fn == nil {
 			return fmt.Errorf("nil host %q", name)
@@ -64,7 +69,12 @@ func (m *machine) init() (err error) {
 				if ok {
 					return fmt.Errorf("duplicate global %s", name)
 				}
-				obj.put(k, value{K: "host", S: name})
+				v := value{K: "host", S: name}
+				if h.Namespace != nil {
+					v.R = m.alloc("host").R
+					v.N = namespaceRoot
+				}
+				obj.put(k, v)
 				break
 			}
 			if !ok {
@@ -72,7 +82,7 @@ func (m *machine) init() (err error) {
 				existing.S = strings.Join(path[:i+1], ".")
 				obj.put(k, existing)
 			}
-			if existing.K != "object" && existing.K != "host" {
+			if existing.R == 0 || existing.lazyNamespace() || existing.K != "object" && existing.K != "host" {
 				return fmt.Errorf("conflicting host %s", name)
 			}
 			obj = m.Heap[existing.R]

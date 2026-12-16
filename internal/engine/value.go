@@ -136,7 +136,7 @@ func unary(op string, v value) value {
 		case "":
 			return str("undefined")
 		case "host":
-			if v.R != 0 && !strings.Contains(v.S, ".") {
+			if v.hostRoot() {
 				return str("object")
 			}
 			return str("function")
@@ -327,6 +327,9 @@ func arrayIndex(k string) (int, bool) {
 }
 
 func (m *machine) get(v value, k string) value {
+	if v.lazyNamespace() {
+		return m.extendNamespace(v, k)
+	}
 	if x, ok := m.metadataGet(v, k); ok {
 		return x
 	}

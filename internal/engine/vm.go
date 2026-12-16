@@ -60,7 +60,7 @@ type machine struct {
 	direct    bool
 	code      []instruction
 	limits    Limits
-	dispatch  func(pending)
+	dispatch  func(pending, Host)
 	hosts     map[string]Host
 	done      bool
 	result    value
@@ -236,10 +236,10 @@ func (m *machine) call(t *task, n int) {
 		}
 		t.push(m.builtin(fun.S, receiver, args))
 	case "host":
-		if fun.R != 0 && !strings.Contains(fun.S, ".") {
+		if fun.hostRoot() {
 			m.fail("TypeError", fun.S+" is not a function.")
 		}
-		if m.Options.AwaitHostPromises && fun.N == 0 {
+		if m.Options.AwaitHostPromises && fun.N <= 0 {
 			fun.N = 1
 			items := m.array(args)
 			t.push(value{})
@@ -257,13 +257,14 @@ func (m *machine) call(t *task, n int) {
 			t.push(p)
 			return
 		}
-		if m.Calls >= m.limits.MaxHostCalls {
-			panic(ErrHostLimit)
+		m.countCall()
+		call := pending{Name: fun.S}
+		if host.Namespace != nil {
+			host, call = m.namespaceCall(fun, host)
 		}
-		m.Calls++
 		promise := m.alloc("promise")
 		// Freeze the host boundary before the script can mutate its arguments.
-		m.checkHost(fun.S, args)
+		m.checkHost(call.Name, args)
 		copied := make([]any, n)
 		for i, v := range args {
 			if data, ok := m.typedHost(v); ok {
@@ -277,9 +278,10 @@ func (m *machine) call(t *task, n int) {
 			raise(err.Error())
 		}
 		m.charge(len(data))
-		call := pending{fun.S, m.Calls, promise.R, data}
+		call.ID, call.Promise, call.Args = m.Calls, promise.R, data
+		call.Idempotent, call.Async = host.Idempotent, host.Async
 		m.Pending = append(m.Pending, call)
-		m.dispatch(call)
+		m.dispatch(call, host)
 		if host.Async {
 			t.push(promise)
 		} else {

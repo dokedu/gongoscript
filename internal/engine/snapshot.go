@@ -21,7 +21,7 @@ func signature(hosts map[string]Host) []byte {
 	h.Write(internal.BuildID)
 	for _, k := range names(hosts) {
 		v := hosts[k]
-		fmt.Fprintf(h, "%q:%t:%t:%t;", k, v.Async, v.Idempotent, v.External)
+		fmt.Fprintf(h, "%q:%t:%t:%t:%t:%t;", k, v.Async, v.Idempotent, v.External, v.Namespace != nil, v.Namespace != nil && v.Namespace.Keys != nil)
 	}
 	return h.Sum(nil)
 }
@@ -158,13 +158,17 @@ func names(hosts map[string]Host) []string {
 func (m *machine) checkSnapshotSize() error {
 	remaining := (64 << 20) - len(m.Source) - len(m.ID)
 	for _, call := range m.Pending {
-		remaining -= len(call.Args) + len(call.Name)
+		remaining -= len(call.Args) + len(call.Name) + len(call.Root)
+		for _, part := range call.Path {
+			remaining -= len(part) + 16
+		}
 	}
 	for _, msg := range m.Logs {
 		remaining -= len(msg)
 	}
 	count := func(v value) { remaining -= len(v.S) + len(v.K) + 16 }
 	for _, obj := range m.Heap {
+		remaining -= len(obj.Name)
 		if obj.Class == slotClass {
 			for _, k := range obj.Keys {
 				remaining -= 2 * len(k)

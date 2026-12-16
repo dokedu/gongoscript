@@ -8,12 +8,13 @@ import (
 )
 
 type (
-	Limits   = engine.Limits
-	Result   = engine.Result
-	Snapshot = engine.Snapshot
-	Program  = engine.Program
-	Host     = engine.Host
-	Failure  = engine.Failure
+	Limits    = engine.Limits
+	Result    = engine.Result
+	Snapshot  = engine.Snapshot
+	Program   = engine.Program
+	Host      = engine.Host
+	Namespace = engine.Namespace
+	Failure   = engine.Failure
 )
 
 var (
@@ -53,6 +54,17 @@ func WithStandardGlobals() Option { return func(r *Runtime) { r.options.Standard
 // WithAwaitHostPromises resolves promises nested inside host arguments.
 func WithAwaitHostPromises() Option { return func(r *Runtime) { r.options.AwaitHostPromises = true } }
 func WithLimits(l Limits) Option    { return func(r *Runtime) { r.limits = l } }
+
+// WithNamespace binds a lazy catalog. Reading a path never resolves a tool.
+func WithNamespace(name string, ns Namespace) Option {
+	return WithHost(name, Host{Namespace: &ns})
+}
+
+// WithExternalNamespace emits workflow requests for arbitrary paths below name.
+// Authorize the exact Request.Root and Request.Path in the application.
+func WithExternalNamespace(name string) Option {
+	return WithHost(name, Host{Namespace: &Namespace{}, External: true, Async: true})
+}
 
 // WithHost registers a capability. Dotted names create nested namespaces.
 func WithHost(name string, h Host) Option { return func(r *Runtime) { r.hosts[name] = h } }

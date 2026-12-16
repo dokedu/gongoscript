@@ -43,7 +43,9 @@ type workflowState struct {
 // Request describes an outstanding external effect, never a Go callback.
 type Request struct {
 	ID   string
-	Name string
+	Name string // Display label. Use Root and Path for namespace authorization.
+	Root string // Registered namespace, empty for an individual external.
+	Path []string
 	Args []any
 }
 
@@ -99,7 +101,7 @@ func (s *state) requests() ([]Request, error) {
 		if err := json.Unmarshal(c.Args, &args); err != nil {
 			return nil, ErrSnapshot
 		}
-		out = append(out, Request{ID: s.callID(c.ID), Name: c.Name, Args: args})
+		out = append(out, Request{ID: s.callID(c.ID), Name: c.Name, Root: c.Root, Path: c.Path, Args: args})
 	}
 	return out, nil
 }

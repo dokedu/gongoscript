@@ -57,12 +57,16 @@ type Host struct {
 	Fn                func(context.Context, []any) (any, error)
 	Async, Idempotent bool
 	External          bool
+	Namespace         *Namespace
 }
 
 type pending struct {
-	Name        string
-	ID, Promise int
-	Args        []byte
+	Root              string
+	Path              []string
+	Idempotent, Async bool
+	Name              string
+	ID, Promise       int
+	Args              []byte
 }
 
 type completion struct {
@@ -153,7 +157,7 @@ func (p *Program) Suspend(ctx context.Context) (*Snapshot, error) {
 
 func (m *machine) suspend(r request) bool {
 	for _, c := range m.Pending {
-		if !m.hosts[c.Name].Idempotent {
+		if !c.Idempotent {
 			r.reply <- response{err: ErrUnsafeSuspend}
 			return false
 		}
@@ -214,8 +218,8 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 	}
 	defer cancel()
 	ch := make(chan completion, 16)
-	m.dispatch = func(c pending) {
-		if m.hosts[c.Name].External {
+	m.dispatch = func(c pending, h Host) {
+		if h.External {
 			if out == nil {
 				panic(ErrExternal)
 			}
@@ -226,7 +230,7 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 			panic(err)
 		}
 		callCtx := context.WithValue(ctx, key{}, m.callID(c.ID))
-		go invoke(callCtx, m.hosts[c.Name], args, c.ID, ch)
+		go invoke(callCtx, h, args, c.ID, ch)
 		// Local computations in a workflow complete in call order. Never
 		// serialize a live Go invocation or let scheduling decide event order.
 		if out != nil {
@@ -247,7 +251,17 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 		}
 	} else {
 		for _, call := range m.Pending {
-			m.dispatch(call)
+			h := m.hosts[call.Name]
+			if call.Root != "" {
+				h, err = m.hosts[call.Root].Namespace.resolve(call.Path)
+				if err != nil {
+					return result, err
+				}
+				if !h.Idempotent || h.Async != call.Async {
+					return result, ErrUnsafeSuspend
+				}
+			}
+			m.dispatch(call, h)
 		}
 	}
 	cancelled := ctx.Done()

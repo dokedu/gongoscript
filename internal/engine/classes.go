@@ -219,7 +219,7 @@ func (m *machine) readProperty(t *task, v value, k string, method bool) {
 	if method {
 		t.push(receiver)
 	}
-	if !v.nullish() {
+	if !v.nullish() && !v.lazyNamespace() {
 		if o := m.ownerOf(v, k); o != nil {
 			if fn := o.Getters[k]; fn.K != "" {
 				t.push(receiver)
