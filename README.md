@@ -259,6 +259,12 @@ if out.Status == g.Suspended {
   events, not necessarily identical serialized bytes. Snapshots require
   the same build, options and host registrations.
 
+### Debugging and dispatch
+
+- [Replay and branching](docs/replay.md): record the source and ordered
+  tool results with `Record`. Use `Replay` to verify the run or `Branch` to
+  try a different answer under a fresh run ID. Neither dispatches tools.
+
 ## Suspend and resume
 
 1. Compile with `rt.Program(source)` and start `p.Run(ctx)` in a goroutine.
