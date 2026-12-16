@@ -263,6 +263,9 @@ if out.Status == g.Suspended {
 
 - [Inspection](docs/inspection.md): `InspectWith` shows where a workflow is
   waiting. Local variables and tool arguments are opt-in.
+- [Middleware](docs/middleware.md): wrap local callbacks with `WithMiddleware`.
+  Use `NewRequestHandler` in the trusted application to authorize external
+  requests before dispatch.
 - [Replay and branching](docs/replay.md): record the source and ordered
   tool results with `Record`. Use `Replay` to verify the run or `Branch` to
   try a different answer under a fresh run ID. Neither dispatches tools.

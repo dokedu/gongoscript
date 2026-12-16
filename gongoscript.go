@@ -32,11 +32,12 @@ var (
 )
 
 type Runtime struct {
-	cache     *engine.Cache
-	bootstrap engine.Bootstrap
-	options   engine.Options
-	limits    Limits
-	hosts     map[string]Host
+	cache      *engine.Cache
+	bootstrap  engine.Bootstrap
+	options    engine.Options
+	limits     Limits
+	hosts      map[string]Host
+	middleware []Middleware
 }
 
 type Option func(*Runtime)
@@ -46,6 +47,7 @@ func New(opts ...Option) *Runtime {
 	for _, opt := range opts {
 		opt(rt)
 	}
+	rt.wrapHosts()
 	rt.bootstrap = engine.NewBootstrap(rt.options, rt.hosts)
 	return rt
 }
