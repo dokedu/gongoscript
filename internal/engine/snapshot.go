@@ -85,6 +85,9 @@ func restore(data []byte, limits Limits, hosts map[string]Host, options Options,
 	if err != nil {
 		return nil, err
 	}
+	if s.Session != nil {
+		return nil, ErrSnapshot
+	}
 	code, err := compile(s.Source)
 	if err != nil {
 		return nil, ErrSnapshot
@@ -157,6 +160,11 @@ func names(hosts map[string]Host) []string {
 // a large string referenced by many array elements cannot inflate a snapshot.
 func (m *machine) checkSnapshotSize() error {
 	remaining := (64 << 20) - len(m.Source) - len(m.ID)
+	if m.Session != nil {
+		for _, source := range m.Session.Sources {
+			remaining -= len(source) + 16
+		}
+	}
 	for _, call := range m.Pending {
 		remaining -= len(call.Args) + len(call.Name) + len(call.Root)
 		for _, part := range call.Path {

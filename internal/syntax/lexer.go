@@ -122,6 +122,9 @@ func (l *lexer) quoted(q byte, depth int) {
 			buf.WriteByte(ch)
 		}
 	}
+	if q == '`' {
+		panic(incomplete("unterminated template"))
+	}
 	panic("unterminated string")
 }
 
@@ -152,7 +155,7 @@ func (l *lexer) scan(depth int, template bool) {
 		case l.take("/*"):
 			i := strings.Index(l.src, "*/")
 			if i < 0 {
-				panic("unterminated comment")
+				panic(incomplete("unterminated comment"))
 			}
 			l.line += strings.Count(l.src[:i], "\n")
 			l.src = l.src[i+2:]
@@ -271,7 +274,7 @@ func (l *lexer) scan(depth int, template bool) {
 		}
 	}
 	if template {
-		panic("unterminated template expression")
+		panic(incomplete("unterminated template expression"))
 	}
 }
 func (l *lexer) expressionStart() bool {
@@ -335,7 +338,7 @@ func (l *lexer) tagged(depth int) {
 			i++
 		}
 		if i >= len(l.src) {
-			panic("unterminated template")
+			panic(incomplete("unterminated template"))
 		}
 		raw := l.src[:i]
 		l.add("raw", raw)

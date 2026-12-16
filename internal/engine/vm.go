@@ -11,6 +11,7 @@ import (
 
 // state contains everything required to continue execution. Only the VM owner mutates it.
 type state struct {
+	Session                        *sessionState
 	Workflow                       *workflowState
 	Templates                      map[int]value
 	Options                        Options
@@ -59,6 +60,7 @@ type machine struct {
 	freeScope int
 	direct    bool
 	code      []instruction
+	cellEnds  []int
 	limits    Limits
 	dispatch  func(pending, Host)
 	hosts     map[string]Host
@@ -455,6 +457,9 @@ func (m *machine) runBatch(cancelled <-chan struct{}, single bool) (err error) {
 				o.bind(ins.name, value{})
 			}
 		case opFn:
+			if m.Session != nil && f.Env == m.Session.Env && m.Heap[f.Env].Const[ins.name] {
+				raise("duplicate binding " + ins.name)
+			}
 			x := t.pop()
 			if ins.binding != "iteration" && x.K == "closure" && m.Heap[x.R].Name == "" {
 				m.Heap[x.R].Name = ins.name

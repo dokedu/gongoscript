@@ -209,7 +209,15 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 	defer trap(&err)
 	m := p.vm
 
-	defer func() { p.vm = nil; m.dispatch = nil; result.Logs = m.Logs; m.state = nil; m.arena.close() }()
+	defer func() {
+		p.vm = nil
+		m.dispatch = nil
+		result.Logs = m.Logs
+		if m.Session == nil {
+			m.state = nil
+			m.arena.close()
+		}
+	}()
 	var cancel context.CancelFunc
 	if m.limits.Timeout > 0 {
 		ctx, cancel = context.WithTimeout(ctx, m.limits.Timeout)
@@ -265,7 +273,15 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 		}
 	}
 	cancelled := ctx.Done()
-	for !m.done {
+	// A session must finish detached host calls and runnable reactions before
+	// returning to the caller. Never dispatch them again in the next cell.
+	draining := false
+	for !m.done || m.Session != nil {
+		if m.done {
+			// Only mark the VM done during result conversion. Reactions can
+			// still call hosts, which use different data conversion rules.
+			draining, m.done = true, false
+		}
 		if err = ctx.Err(); err != nil {
 			return
 		}
@@ -288,6 +304,10 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 			}
 		} else {
 			if len(m.Pending) == 0 {
+				if draining {
+					m.done = true
+					break
+				}
 				return result, &Failure{"ExecutionFailure", "unresolved promise cycle"}
 			}
 			if out != nil {

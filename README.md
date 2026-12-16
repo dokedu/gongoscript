@@ -43,6 +43,31 @@ mise run build
 Pass a file path or pipe source to stdin. Use `return` for the JSON result on
 stdout. Console messages go to stderr. The CLI timeout defaults to 5 seconds.
 
+## Interactive sessions
+
+Run `./bin/gongoscript` in a terminal. The `...` prompt means the current
+input needs another line. Use `-` to read stdin as one script instead.
+
+```console
+> let count = 0
+undefined
+> function next() {
+...   return ++count
+... }
+undefined
+> next()
+1
+> .bindings
+count  number
+next   function
+> .save counter.gongo
+Session saved.
+> .exit
+```
+
+Run `./bin/gongoscript --restore counter.gongo` and enter `next()` to get
+`2`. Only the CLI reads and writes these files.
+
 ## Embed in Go
 
 ```go
@@ -77,6 +102,36 @@ func main() {
 
 Host arguments and results cross the boundary as JSON-compatible copies.
 Use `WithHost` with `Host{Async: true, Fn: ...}` to return a promise.
+
+## Keep state across calls
+
+```go
+s := rt.Session()
+if _, err := s.Eval(ctx, "const x = await tools.double(21)"); err != nil {
+    return err
+}
+data, err := s.Save()
+if err != nil {
+    return err
+}
+restored, err := rt.RestoreSession(data)
+if err != nil {
+    return err
+}
+result, err := restored.Eval(ctx, "x + 1") // result.Value is 43
+```
+
+Call `Eval` sequentially. Each cell returns its last expression or explicit
+`return` and its own console logs. `Bindings()` lists top-level names and
+types without invoking getters. A syntax error leaves the session untouched.
+If execution fails, earlier mutations and host effects still count.
+
+Each session owns its heap. Instructions, host calls and timeout reset per
+cell. The allocation budget includes retained source and bytecode and lasts
+for the whole session, including after restore. Start a fresh session to
+reclaim space. Save only between cells. Restore trusted snapshots with the
+same build, options and host registrations. Restore recompiles the saved
+cells without running them. Use workflows for external requests.
 
 ## Reuse a script
 

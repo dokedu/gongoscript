@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dokedu/gongoscript"
 )
 
 // Use the test binary as the CLI so flag parsing, exit status, stdin and the
@@ -26,12 +28,20 @@ func TestCLI(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`return {answer:42}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	saved := filepath.Join(t.TempDir(), "counter.gongo")
+	if err := repl(gongoscript.New(), "", strings.NewReader("let x = 41\n.save "+saved+"\n.exit\n"), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name                   string
 		args                   []string
 		stdin, out, diagnostic string
 		fail                   bool
 	}{
+		{"restore", []string{"--restore", saved}, "++x\n.exit\n", "Gongoscript — interactive JavaScript\n> 42\n> ", "", false},
+		{"restore and file", []string{"--restore", saved, file}, "", "", "Usage:", true},
+		{"explicit stdin", []string{"-"}, "null", "null\n", "", false},
+		{"empty inline", []string{"-e", ""}, "throw 1", "null\n", "", false},
 		{"file", []string{file}, "", "{\"answer\":42}\n", "", false},
 		{"pipe", nil, `return [1,2].map(n=>n+1)`, "[2,3]\n", "", false},
 		{"inline", []string{"-e", `console.log("hi");return 1`}, "", "1\n", "hi\n", false},

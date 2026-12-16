@@ -66,7 +66,11 @@ func (m *machine) instructionAt(pc int) *instruction {
 	return &m.code[pc-len(library)]
 }
 
-func compile(source string) (code []instruction, err error) {
+func compile(source string) ([]instruction, error) {
+	return compileAt(source, len(library))
+}
+
+func compileAt(source string, base int) (code []instruction, err error) {
 	defer func() {
 		if e := recover(); e != nil {
 			if failure, ok := e.(*Failure); ok {
@@ -80,7 +84,7 @@ func compile(source string) (code []instruction, err error) {
 	if e != nil {
 		return nil, e
 	}
-	c := &compiler{base: len(library), code: make([]instruction, 0, 32)}
+	c := &compiler{base: base, code: make([]instruction, 0, 32)}
 	if len(root.Args) > 0 {
 		last := root.Args[len(root.Args)-1]
 		if last.Op == "drop" {

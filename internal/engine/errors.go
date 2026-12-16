@@ -199,8 +199,9 @@ func (m *machine) functionSource(v value) string {
 	if v.K == "closure" || v.K == "class" {
 		if o.PC >= len(library) {
 			ins := m.instruction(o.PC)
-			if ins.start >= 0 && ins.end > ins.start && ins.end <= len(m.Source) {
-				return strings.TrimSpace(m.Source[ins.start:ins.end])
+			source := m.sourceAt(o.PC)
+			if ins.start >= 0 && ins.end > ins.start && ins.end <= len(source) {
+				return strings.TrimSpace(source[ins.start:ins.end])
 			}
 		}
 		name = strings.TrimPrefix(name, "__")
@@ -239,7 +240,8 @@ func (m *machine) captureStack(o *object) {
 			continue
 		}
 		ins := m.instruction(f.PC - 1)
-		if ins.start < 0 || ins.start > len(m.Source) {
+		source := m.sourceAt(f.PC - 1)
+		if ins.start < 0 || ins.start > len(source) {
 			continue
 		}
 		name := ""
@@ -256,7 +258,7 @@ func (m *machine) captureStack(o *object) {
 				}
 			}
 		}
-		before := m.Source[:ins.start]
+		before := source[:ins.start]
 		line := strings.Count(before, "\n") + 1
 		col := len(jsstring.Encode(before[strings.LastIndexByte(before, '\n')+1:])) + 1
 		loc := fmt.Sprintf("<program>:%d:%d", line, col)

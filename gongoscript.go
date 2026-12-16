@@ -12,6 +12,8 @@ type (
 	Result    = engine.Result
 	Snapshot  = engine.Snapshot
 	Program   = engine.Program
+	Session   = engine.Session
+	Binding   = engine.Binding
 	Host      = engine.Host
 	Namespace = engine.Namespace
 	Failure   = engine.Failure
@@ -26,6 +28,7 @@ var (
 	ErrDepthLimit       = engine.ErrDepthLimit
 	ErrHostLimit        = engine.ErrHostLimit
 	ErrFinished         = engine.ErrFinished
+	ErrSessionBusy      = engine.ErrSessionBusy
 )
 
 type Runtime struct {
@@ -119,4 +122,15 @@ func (r *Runtime) Execute(ctx context.Context, source string) (Result, error) {
 // Resume restores a snapshot from trusted storage using the same build and host bindings.
 func (r *Runtime) Resume(data []byte) (*Program, error) {
 	return engine.Resume(data, r.limits, r.hosts, r.options)
+}
+
+// Session creates an isolated, sequential JavaScript session.
+func (r *Runtime) Session() *Session {
+	return engine.NewSession(r.limits, r.hosts, r.options, r.bootstrap)
+}
+
+// RestoreSession loads trusted bytes produced by Session.Save with the same
+// build, runtime options and host registrations.
+func (r *Runtime) RestoreSession(data []byte) (*Session, error) {
+	return engine.RestoreSession(data, r.limits, r.hosts, r.options)
 }

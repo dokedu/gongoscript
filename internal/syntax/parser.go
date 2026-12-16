@@ -3,6 +3,18 @@ package syntax
 
 import "fmt"
 
+// IncompleteError marks an input that may continue on the next REPL line.
+type IncompleteError struct{ error }
+
+type incomplete string
+
+func (p *parser) expected(message string) {
+	if p.at("eof") {
+		panic(incomplete(message))
+	}
+	panic(message)
+}
+
 type Node struct {
 	Grouped    bool
 	Start, End int
@@ -31,6 +43,9 @@ func Parse(src string) (root *Node, err error) {
 				line = p.t[p.i].line
 			}
 			err = fmt.Errorf("line %d: %v", line, e)
+			if _, ok := e.(incomplete); ok {
+				err = IncompleteError{err}
+			}
 		}
 	}()
 	if len(src) > 1<<20 {
@@ -60,7 +75,7 @@ func (p *parser) eat(s string) bool {
 func (p *parser) need(s string) string {
 	t := p.cur()
 	if !p.eat(s) {
-		panic(fmt.Sprintf("expected %s, got %q", s, t.text))
+		p.expected(fmt.Sprintf("expected %s, got %q", s, t.text))
 	}
 	return t.text
 }
@@ -121,7 +136,7 @@ func (p *parser) decl() *Node {
 				d.Args[0].Name = d.Name
 			}
 		} else if k == "const" {
-			panic("const requires initializer")
+			p.expected("const requires initializer")
 		}
 		if target.Op != "load" {
 			d = tree("bind", target, d.Args[0])
@@ -231,7 +246,7 @@ func (p *parser) statement() *Node {
 			a = tree("try", a, p.statement())
 			a.Name = id
 		} else if !p.at("finally") {
-			panic("expected catch or finally")
+			p.expected("expected catch or finally")
 		}
 		if p.eat("finally") {
 			a = tree("finally", a, p.statement())
@@ -340,7 +355,7 @@ func (p *parser) function(async, arrow bool) *Node {
 	} else if arrow {
 		n.Args = []*Node{tree("return", p.expr(1))}
 	} else {
-		panic("expected function body")
+		p.expected("expected function body")
 	}
 	if len(setup) > 0 {
 		n.Args = append(n.Args, tree("list", setup...))
@@ -470,7 +485,7 @@ func (p *parser) expr(min int) *Node {
 				break
 			}
 		}
-	case (!p.sync || p.t[p.i+1].kind == "id" && p.t[p.i+1].line == t.line) && p.at("await") || p.at("delete") || p.at("~") || p.at("typeof") || p.at("!") || p.at("-") || p.at("+") || p.at("++") || p.at("--") || p.at("void"):
+	case p.at("await") && (!p.sync || p.t[p.i+1].kind == "id" && p.t[p.i+1].line == t.line) || p.at("delete") || p.at("~") || p.at("typeof") || p.at("!") || p.at("-") || p.at("+") || p.at("++") || p.at("--") || p.at("void"):
 		p.i++
 		n = tree("unary", p.expr(15))
 		n.Name = t.text
@@ -518,7 +533,7 @@ func (p *parser) expr(min int) *Node {
 	case p.eat("id"):
 		n = leaf("load", t.text)
 	default:
-		panic(fmt.Sprintf("unexpected %q", t.text))
+		p.expected(fmt.Sprintf("unexpected %q", t.text))
 	}
 	if n.End == 0 {
 		p.span(n, t.pos)
@@ -594,7 +609,7 @@ func (p *parser) key() *Node {
 	}
 	t := p.cur()
 	if t.kind != "id" && t.kind != "bigint" && t.kind != "number" && t.kind != "string" {
-		panic("expected property")
+		p.expected("expected property")
 	}
 	p.i++
 	return leaf("string", t.text)
