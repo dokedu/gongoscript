@@ -8,8 +8,10 @@ import (
 
 // Script contains only immutable data. VM state belongs to each Program.
 type Script struct {
-	source string
-	code   []instruction
+	builders map[int]*numericLoop
+	kernels  map[int]*scalarKernel
+	source   string
+	code     []instruction
 }
 
 // Bound retained source and bytecode separately: short, dense scripts can
@@ -52,7 +54,8 @@ func (c *Cache) Compile(source string) (*Script, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Script{source, code}
+	s := &Script{source: source, code: code}
+	s.planKernels()
 	if !cacheable || cap(code) > maxInstructions {
 		return s, nil
 	}

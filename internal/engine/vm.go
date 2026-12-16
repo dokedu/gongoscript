@@ -55,6 +55,7 @@ type machine struct {
 	arena     objectArena
 	keyTail   []string
 	freeScope int
+	direct    bool
 	code      []instruction
 	limits    Limits
 	dispatch  func(pending)
@@ -715,7 +716,11 @@ func (m *machine) runBatch(cancelled <-chan struct{}, single bool) (err error) {
 		case opJump:
 			f.PC = ins.arg
 			if ins.loop != nil && !single && len(m.Pending) == 0 && m.Instructions%128 != 0 {
-				ins.loop.run(m, t, f, min(128-m.Instructions%128, m.limits.MaxInstructions-m.Instructions))
+				budget := 128 - m.Instructions%128
+				if m.direct {
+					budget = 4096
+				}
+				ins.loop.run(m, t, f, min(budget, m.limits.MaxInstructions-m.Instructions))
 			}
 		case opFalse:
 			if !t.pop().truth() {

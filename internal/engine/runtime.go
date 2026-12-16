@@ -95,6 +95,29 @@ func (s *Script) Program(limits Limits, hosts map[string]Host, options Options, 
 	return wrap(m), nil
 }
 
+// Execute has no external suspension handle, so arithmetic batches can
+// run to a cancellation check rather than stopping at each snapshot poll.
+func (s *Script) Execute(ctx context.Context, limits Limits, hosts map[string]Host, options Options, image Bootstrap) (Result, error) {
+	if len(hosts) == 0 && (s.kernels != nil || s.builders != nil) {
+		// Keep a single deadline if a guard sends us back to Program.Run.
+		if limits.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, limits.Timeout)
+			defer cancel()
+			limits.Timeout = 0
+		}
+		if r, ok := s.tryScalar(ctx, limits, image); ok {
+			return r, nil
+		}
+	}
+	p, err := s.Program(limits, hosts, options, image)
+	if err != nil {
+		return Result{}, err
+	}
+	p.vm.direct = true
+	return p.Run(ctx)
+}
+
 func wrap(m *machine) *Program {
 	return &Program{vm: m, requests: make(chan request), finished: make(chan struct{})}
 }

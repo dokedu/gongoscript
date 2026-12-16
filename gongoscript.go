@@ -85,11 +85,7 @@ func (c *Compiled) Program() (*Program, error) {
 
 // Execute runs the compiled script in a fresh VM.
 func (c *Compiled) Execute(ctx context.Context) (Result, error) {
-	p, err := c.Program()
-	if err != nil {
-		return Result{}, err
-	}
-	return p.Run(ctx)
+	return c.script.Execute(ctx, c.rt.limits, c.rt.hosts, c.rt.options, c.rt.bootstrap)
 }
 
 func (r *Runtime) Program(source string) (*Program, error) {
@@ -101,11 +97,11 @@ func (r *Runtime) Program(source string) (*Program, error) {
 }
 
 func (r *Runtime) Execute(ctx context.Context, source string) (Result, error) {
-	p, err := r.Program(source)
+	p, err := r.Compile(source)
 	if err != nil {
 		return Result{}, err
 	}
-	return p.Run(ctx)
+	return p.Execute(ctx)
 }
 
 // Resume restores a snapshot from trusted storage using the same build and host bindings.

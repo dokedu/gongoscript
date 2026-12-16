@@ -29,6 +29,7 @@ description = "Fuzz arbitrary scripts and arithmetic with independent Go expecta
 run = """
 go test . -run '^$' -fuzz '^FuzzExecute$' -fuzztime=5s -parallel=2
 go test . -run '^$' -fuzz '^FuzzArithmetic$' -fuzztime=5s -parallel=2
+go test ./internal/engine -run '^$' -fuzz '^FuzzScalar$' -fuzztime=5s -parallel=2
 """
 
 [tasks.bench]

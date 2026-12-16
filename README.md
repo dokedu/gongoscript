@@ -70,6 +70,14 @@ You can call `script.Execute` concurrently. Each run gets fresh globals and
 its own resource budget. Host functions must be safe for concurrent calls.
 Use `script.Program()` to create a run you can suspend.
 
+For short scripts without host functions, `Execute` can run numeric arrow
+functions and dense array operations without copying the standard library.
+It can also store rows with the same numeric fields in a flat array. These
+optimizations cache code, never results. If a value needs ordinary object
+semantics or a resource limit is close, the full interpreter runs the script
+from the start. Only operations without external effects can run before
+that fallback. Suspendable programs always use the full interpreter.
+
 ## Suspend and resume
 
 1. Compile with `rt.Program(source)` and start `p.Run(ctx)` in a goroutine.

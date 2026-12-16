@@ -6,6 +6,7 @@ import "math"
 // exit. Keep the original bytecode for the first iteration, type guard misses,
 // and partial iterations at an instruction or scheduler boundary.
 type numericLoop struct {
+	shape        *recordShape
 	names        []string
 	written      [16]bool
 	constants    [32]float64
@@ -34,21 +35,30 @@ func planLoop(body []instruction, exit int) *numericLoop {
 	p.length = len(body) + 1
 	var stack []uint8
 	next, constant := uint8(32), uint8(16)
-	for i, s := range body {
+	for i := 0; i < len(body); i++ {
+		s := body[i]
+		// Only packed, non-escaping arrays can use record stores. Keep
+		// the binding out of the arithmetic register set.
+		if s.op == opLoad && i+3 < len(body) && body[i+1].op == opLiteral && body[i+1].literal == str("push") && body[i+2].op == opMethod && body[i+3].op == opObject {
+			if p.test == 0 || p.shape != nil || len(stack) != 0 {
+				return nil
+			}
+			shape := p.planRecord(body[i:], &constant)
+			if shape == nil {
+				return nil
+			}
+			p.shape = shape
+			i += shape.width - 1
+			continue
+		}
 		if next >= 64 || constant >= 32 {
 			return nil
 		}
 		switch s.op {
 		case opLoad, opStore:
-			var id uint8
-			for int(id) < len(p.names) && p.names[id] != s.name {
-				id++
-			}
+			id := p.binding(s.name)
 			if id == 16 {
 				return nil
-			}
-			if int(id) == len(p.names) {
-				p.names = append(p.names, s.name)
 			}
 			if s.op == opLoad {
 				stack = append(stack, id)
@@ -60,7 +70,13 @@ func planLoop(body []instruction, exit int) *numericLoop {
 				return nil
 			}
 			p.written[id] = true
-			p.ops = append(p.ops, numberOp{'=', id, stack[0], 0})
+			// The last temporary dies at this store. Write directly to
+			// the binding rather than dispatching a separate copy.
+			if stack[0] >= 32 {
+				p.ops[len(p.ops)-1].dst = id
+			} else {
+				p.ops = append(p.ops, numberOp{'=', id, stack[0], 0})
+			}
 		case opLiteral:
 			if s.literal.K != "number" {
 				return nil
@@ -127,7 +143,7 @@ func planLoop(body []instruction, exit int) *numericLoop {
 }
 
 func (p *numericLoop) run(m *machine, t *task, f *frame, budget int) {
-	if budget < p.length {
+	if p.shape != nil || budget < p.length {
 		return
 	}
 	var regs [64]float64
@@ -143,7 +159,26 @@ func (p *numericLoop) run(m *machine, t *task, f *frame, budget int) {
 		owners[i] = o
 		regs[i] = v.N
 	}
-	saved := t.Saved
+	used, exit, last, hasSaved := p.evaluate(&regs, budget, nil)
+	m.Instructions += used
+	if exit {
+		f.PC += p.length
+	}
+	if hasSaved {
+		t.Saved = num(last)
+	}
+	for i, name := range p.names {
+		if p.written[i] {
+			if slots[i] >= 0 {
+				owners[i].Items[slots[i]] = num(regs[i])
+			} else {
+				owners[i].Props[name] = num(regs[i])
+			}
+		}
+	}
+}
+
+func (p *numericLoop) evaluate(regs *[64]float64, budget int, rows *packedRows) (used int, exit bool, last float64, hasSaved bool) {
 	for budget >= p.length {
 		for _, op := range p.ops {
 			a, b := regs[op.a], regs[op.b]
@@ -153,9 +188,7 @@ func (p *numericLoop) run(m *machine, t *task, f *frame, budget int) {
 					a, b = b, a
 				}
 				if !(a < b || op.dst == 2 && a == b) {
-					m.Instructions += p.test
-					f.PC += p.length
-					goto done
+					return used + p.test, true, last, hasSaved
 				}
 			case '=':
 				regs[op.dst] = a
@@ -169,22 +202,28 @@ func (p *numericLoop) run(m *machine, t *task, f *frame, budget int) {
 				regs[op.dst] = a / b
 			case '%':
 				regs[op.dst] = math.Mod(a, b)
+			case 'p':
+				rows.data = append(rows.data, a)
 			case 's':
-				saved = num(a)
+				last = a
+				hasSaved = true
 			}
 		}
-		m.Instructions += p.length
+		used += p.length
 		budget -= p.length
 	}
-done:
-	t.Saved = saved
-	for i, name := range p.names {
-		if p.written[i] {
-			if slots[i] >= 0 {
-				owners[i].Items[slots[i]] = num(regs[i])
-			} else {
-				owners[i].Props[name] = num(regs[i])
-			}
+	return
+}
+
+func (p *numericLoop) binding(name string) uint8 {
+	for i, k := range p.names {
+		if k == name {
+			return uint8(i)
 		}
 	}
+	if len(p.names) == 16 {
+		return 16
+	}
+	p.names = append(p.names, name)
+	return uint8(len(p.names) - 1)
 }
