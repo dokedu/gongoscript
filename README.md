@@ -1,14 +1,40 @@
-# gongoscript
+# Gongoscript
 
-Gongoscript runs a JavaScript subset in Go. It uses only the standard library.
-Scripts can call functions you register. They have no built-in access to files,
-the network, processes or timers.
+Gongoscript is a pure Go interpreter for a subset of JavaScript. When a
+script waits for an external result, you can save its state, stop the
+process and resume it later in another process running the same build.
+
+```js
+const invoice = await tools.invoice(42)
+if (!await tools.approve(invoice.total)) return "declined"
+return await tools.send(invoice.id)
+```
+
+Your application decides which tools exist and how to handle each request.
+Scripts have no built-in access to files, the network, processes or timers.
+The interpreter uses only the Go standard library and runs without CGO.
+
+**Experimental.** The API and snapshot format can change. Read the
+[security guidance](SECURITY.md) before running untrusted scripts.
+
+## Try it locally
+
+From a checkout, install Go 1.27.5 with [mise](https://mise.jdx.dev/) and
+run the [workflow example](examples/workflow/main.go):
+
+```sh
+mise install
+mise exec -- go run ./examples/workflow
+```
+
+Each worker exits after one step. The parent supplies simulated tool results
+and advances the clock by three days for an approval. The example runs
+without persistent storage or an OS sandbox. See
+[durable workflows](#durable-workflows-experimental) for the Go API.
 
 ## Run a script
 
 ```sh
-mise install
-mise run test
 mise run build
 ./bin/gongoscript -e 'return [1, 2, 3].map(n => n * 2)'
 # [2,4,6]
@@ -79,18 +105,6 @@ from the start. Only operations without external effects can run before
 that fallback. Suspendable programs always use the full interpreter.
 
 ## Durable workflows (experimental)
-
-Run the [local example](examples/workflow/main.go):
-
-```sh
-mise exec -- go run ./examples/workflow
-```
-
-The parent supplies simulated tool results. Each worker reads one event,
-runs the script until it finishes or blocks, writes one outcome and exits.
-The example advances the clock by three days for an approval without
-sleeping. Separate processes demonstrate restartability; the example
-doesn't configure OS sandboxing or provide persistent storage.
 
 Declare external tools by name. The script sees promise-returning functions,
 and your application receives requests instead of callbacks.
@@ -189,7 +203,7 @@ runtime or external Go modules are required.
 | `mise run conformance` | Compare every pinned Psychoscript fixture and write `conformance-report.json` |
 | `mise run strict` | Same comparison, but fail for every applicable case without a verified match |
 | `mise run coverage` | Measure Go statement coverage and write `coverage.out` |
-| `mise run fuzz` | Run two bounded Go fuzz campaigns, five seconds each |
+| `mise run fuzz` | Run three bounded Go fuzz campaigns, five seconds each |
 | `mise run bench` | Measure compilation and execution together, including allocations |
 
 The regression baseline covers all 447 programs in the pinned Psychoscript
@@ -211,5 +225,17 @@ cat testdata/psychoscript/cases/async-functions.{js,json}
 mise exec -- go test -run TestResumeEquivalence -v .
 ```
 
-See [test data](testdata/README.md) for the comparison rules and how to
-protect a newly matching case from regressions.
+See [Contributing](CONTRIBUTING.md) for pull requests. The
+[fixture guide](testdata/README.md) explains the comparison rules and how
+to protect a newly matching case from regressions.
+
+## License and acknowledgments
+
+Licensed under the [MIT License](LICENSE) by [Dokedu](https://dokedu.com).
+
+[Psychoscript](https://github.com/anomalyco/psychoscript) by Anomaly is the
+reference implementation for compatibility. Its conformance cases and
+expected results retain their [MIT license](testdata/psychoscript/LICENSE).
+The [Test262](https://github.com/tc39/test262) samples retain their
+[BSD license](testdata/test262/LICENSE). See the [fixture guide](testdata/README.md)
+for exact revisions and sources.
