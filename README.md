@@ -257,7 +257,10 @@ runtime or external Go modules are required.
 The regression baseline covers all 447 programs in the pinned Psychoscript
 corpus. The strict run on macOS matched all 445 applicable cases. Upstream
 marks two floating-point cases as Linux-only. The runner honors that tag.
-The separate Test262 sample covers 11 expressions.
+The offline Test262 sample covers 11 expressions. To measure broader
+ECMAScript coverage, follow the [Test262 runner guide](cmd/test262/README.md).
+The full run includes upstream skips and reports failures separately from
+the Psychoscript regression suite.
 
 The default allocator groups VM objects in Go-managed blocks. To test Go's
 experimental arenas with the same suite, run

@@ -9,6 +9,7 @@
 /coverage.out
 /coverage.html
 /conformance-report.json
+/.test262/
 
 # Local Go workspace and mise overrides
 /go.work

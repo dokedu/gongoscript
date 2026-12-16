@@ -7,6 +7,18 @@ CGO_ENABLED = "0"
 [tasks.test]
 run = "go test ./..."
 
+[tasks.test262-sync]
+description = "Fetch and verify pinned Test262 inputs"
+run = "go run ./cmd/test262 sync"
+
+[tasks.test262]
+description = "Measure both Test262 groups and save every outcome"
+run = "go run ./cmd/test262 run"
+
+[tasks.test262-report]
+description = "Summarize the saved Test262 run"
+run = "go run ./cmd/test262 report"
+
 [tasks.build]
 run = "go build -o bin/gongoscript ./cmd/gongoscript"
 
