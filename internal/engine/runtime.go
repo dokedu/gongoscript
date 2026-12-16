@@ -56,6 +56,7 @@ type Result struct {
 type Host struct {
 	Fn                func(context.Context, []any) (any, error)
 	Async, Idempotent bool
+	External          bool
 }
 
 type pending struct {
@@ -192,7 +193,11 @@ func (m *machine) complete(c completion) {
 }
 
 // Run executes this program once. Successful suspension returns ErrSuspended.
-func (p *Program) Run(ctx context.Context) (result Result, err error) {
+func (p *Program) Run(ctx context.Context) (Result, error) {
+	return p.run(ctx, nil, nil)
+}
+
+func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolution) (result Result, err error) {
 	if !p.started.CompareAndSwap(false, true) {
 		return result, ErrFinished
 	}
@@ -210,18 +215,40 @@ func (p *Program) Run(ctx context.Context) (result Result, err error) {
 	defer cancel()
 	ch := make(chan completion, 16)
 	m.dispatch = func(c pending) {
+		if m.hosts[c.Name].External {
+			if out == nil {
+				panic(ErrExternal)
+			}
+			return
+		}
 		var args []any
 		if err := json.Unmarshal(c.Args, &args); err != nil {
 			panic(err)
 		}
-		callCtx := context.WithValue(ctx, key{}, fmt.Sprintf("%s:%d", m.ID, c.ID))
+		callCtx := context.WithValue(ctx, key{}, m.callID(c.ID))
 		go invoke(callCtx, m.hosts[c.Name], args, c.ID, ch)
+		// Local computations in a workflow complete in call order. Never
+		// serialize a live Go invocation or let scheduling decide event order.
+		if out != nil {
+			select {
+			case done := <-ch:
+				m.complete(done)
+			case <-ctx.Done():
+				panic(ctx.Err())
+			}
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return
 	}
-	for _, call := range m.Pending {
-		m.dispatch(call)
+	if out != nil {
+		if err = m.applyResolutions(resolutions); err != nil {
+			return
+		}
+	} else {
+		for _, call := range m.Pending {
+			m.dispatch(call)
+		}
 	}
 	cancelled := ctx.Done()
 	for !m.done {
@@ -248,6 +275,16 @@ func (p *Program) Run(ctx context.Context) (result Result, err error) {
 		} else {
 			if len(m.Pending) == 0 {
 				return result, &Failure{"ExecutionFailure", "unresolved promise cycle"}
+			}
+			if out != nil {
+				snap, e := m.snapshot()
+				if e != nil {
+					return result, e
+				}
+				out.Status = Suspended
+				out.Snapshot = snap.data
+				out.Requests, err = m.requests()
+				return result, err
 			}
 			select {
 			case <-ctx.Done():

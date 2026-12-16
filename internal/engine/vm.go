@@ -11,6 +11,7 @@ import (
 
 // state contains everything required to continue execution. Only the VM owner mutates it.
 type state struct {
+	Workflow                       *workflowState
 	Templates                      map[int]value
 	Options                        Options
 	Deferred                       []int
@@ -52,6 +53,7 @@ type task struct {
 // machine binds snapshot state to process-local code and host functions.
 type machine struct {
 	*state
+	image     *bootstrapImage
 	arena     objectArena
 	keyTail   []string
 	freeScope int

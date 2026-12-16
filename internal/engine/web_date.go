@@ -127,7 +127,7 @@ func webParseDate(s string) float64 {
 }
 
 func (m *machine) webMakeDate(args []value, construct bool) value {
-	now := float64(time.Now().UnixMilli())
+	now := m.nowMillis()
 	if !construct {
 		return str(webDateFormat(now, "toString"))
 	}
@@ -219,7 +219,7 @@ func (m *machine) webDateSet(d value, n float64, field string, args []value) val
 func (m *machine) webDate(k string, self value, args []value) value {
 	switch k {
 	case "now":
-		return num(float64(time.Now().UnixMilli()))
+		return num(m.nowMillis())
 	case "UTC":
 		return num(m.webTime([]int{0, 0, 1, 0, 0, 0, 0}, 0, args, true))
 	case "parse":

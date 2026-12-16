@@ -3,11 +3,13 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/dokedu/gongoscript/internal/jsstring"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/dokedu/gongoscript/internal/jsstring"
 )
 
 // Object identities are heap indices, including lexical environments and promises.
@@ -602,8 +604,8 @@ func (m *machine) importData(x any, depth int) value {
 			return v
 		}
 		v := m.alloc("object")
-		for k, item := range x {
-			m.set(v, k, m.importData(item, depth+1))
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			m.set(v, k, m.importData(x[k], depth+1))
 		}
 		return v
 	}

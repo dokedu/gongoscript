@@ -88,6 +88,7 @@ func (m *machine) bootstrap(load Bootstrap) error {
 	if image == nil || m.limits.MaxInstructions < image.instructions || m.limits.MaxHeapBytes < image.allocated {
 		return m.init()
 	}
+	m.image = image
 	m.Allocated, m.Instructions = image.allocated, image.instructions
 	m.Tasks = []*task{{Frames: []frame{image.entry}}}
 	m.Heap = make([]*object, len(image.objects), len(image.objects)+32)

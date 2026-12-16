@@ -48,7 +48,9 @@ func (m *machine) init() (err error) {
 	m.Heap[o.Props["JSON"].R].hidden("Symbol.toStringTag", str("JSON"))
 	m.Heap[o.Props["Math"].R].put("PI", num(math.Pi))
 	for _, name := range names(m.hosts) {
-		if m.hosts[name].Fn == nil {
+		if h := m.hosts[name]; h.External && (h.Fn != nil || !h.Async) {
+			return fmt.Errorf("invalid external %q", name)
+		} else if !h.External && h.Fn == nil {
 			return fmt.Errorf("nil host %q", name)
 		}
 		obj := o

@@ -79,7 +79,12 @@ func (m *machine) console(method string, args []value) {
 		}
 		k := "time:" + label
 		start := state.Props[k]
-		now := float64(time.Now().UnixMicro())
+		var now float64
+		if m.Workflow != nil {
+			now = float64(m.Workflow.UnixMilli) * 1000
+		} else {
+			now = float64(time.Now().UnixMicro())
+		}
 		if method == "time" {
 			if start.K != "" {
 				emit("[warn] ", "Label '"+label+"' already exists for console.time()")

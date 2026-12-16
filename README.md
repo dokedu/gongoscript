@@ -78,6 +78,70 @@ semantics or a resource limit is close, the full interpreter runs the script
 from the start. Only operations without external effects can run before
 that fallback. Suspendable programs always use the full interpreter.
 
+## Durable workflows (experimental)
+
+Run the [local example](examples/workflow/main.go):
+
+```sh
+mise exec -- go run ./examples/workflow
+```
+
+The parent supplies simulated tool results. Each worker reads one event,
+runs the script until it finishes or blocks, writes one outcome and exits.
+The example advances the clock by three days for an approval without
+sleeping. Separate processes demonstrate restartability; the example
+doesn't configure OS sandboxing or provide persistent storage.
+
+Declare external tools by name. The script sees promise-returning functions,
+and your application receives requests instead of callbacks.
+
+```go
+rt := g.New(g.WithExternal("tools.approve"))
+out, err := rt.Start(ctx, `return await tools.approve({invoice: 42})`)
+if err != nil {
+    return err
+}
+if out.Status == g.Suspended {
+    // Persist out.Snapshot and out.Requests together. A fresh worker
+    // with the same build and registrations can run the next line.
+    out, err = rt.ResumeWith(ctx, out.Snapshot, []g.Resolution{
+        {ID: out.Requests[0].ID, Value: true},
+    })
+    if err != nil {
+        return err
+    }
+}
+```
+
+- `Completed` carries the return value. `Failed` carries an uncaught script
+  failure. Check the Go error first for compilation, invalid input, limits,
+  cancellation and snapshot errors. Logs accumulate across resumes.
+- `Suspended` means no task can run until the host supplies a result.
+  `Requests` includes **all outstanding requests**, in creation order.
+  `Inspect(snapshot)` reads them and the run's counters without executing code.
+- Resolve one or more requests in the order events arrived. Each resolution
+  has an ID and either a JSON-compatible value (nil means null) or an
+  `Error` such as `&g.Failure{Kind: "Denied", Message: "not approved"}`.
+  JavaScript can catch the rejection. Unknown and duplicate IDs reject the
+  batch. The original snapshot stays reusable.
+- On completion or failure, `Cancelled` lists unresolved call IDs, including
+  losing races. The application owns cancellation. Await every required
+  effect: a call abandoned before suspension is never dispatched.
+- Use `StartWith(ctx, source, g.WorkflowOptions{RunID: id, UnixMilli: ms, Seed: seed})`
+  to replay with the same inputs. Defaults are a new run ID, the Unix epoch
+  and seed zero. `ResumeAt(ctx, snapshot, ms, resolutions)` advances logical
+  time monotonically. `ResumeWith` keeps it fixed. The VM persists the
+  `Math.random()` stream and rejects cryptographic randomness. Request that
+  externally when needed. Go callbacks run locally in call order; only
+  register deterministic computations in this mode. Timeouts apply per
+  slice. Instruction, allocation and host-call counts carry over.
+- Store snapshots in trusted storage. Use a unique run ID per execution,
+  deduplicate effects by request ID, and compare the stored revision before
+  committing a transition. Two workers can resume the same bytes. The VM
+  doesn't enforce exactly-once delivery. Replaying a run reproduces logical
+  events, not necessarily identical serialized bytes. Snapshots require
+  the same build, options and host registrations.
+
 ## Suspend and resume
 
 1. Compile with `rt.Program(source)` and start `p.Run(ctx)` in a goroutine.
