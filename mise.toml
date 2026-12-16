@@ -1,0 +1,43 @@
+[tools]
+go = "1.27.5"
+
+[env]
+CGO_ENABLED = "0"
+
+[tasks.test]
+run = "go test ./..."
+
+[tasks.build]
+run = "go build -o bin/gongoscript ./cmd/gongoscript"
+
+[tasks.conformance]
+description = "Compare every pinned Psychoscript case and write conformance-report.json"
+run = "GONGO_CONFORMANCE=report go test -count=1 -run '^TestPsychoscript$' -v ."
+
+[tasks.strict]
+description = "Require all applicable Psychoscript cases to match"
+run = "GONGO_CONFORMANCE=strict go test -count=1 -run '^TestPsychoscript$' -v ."
+
+[tasks.coverage]
+run = """
+go test -coverpkg=./... -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out | tail -1
+"""
+
+[tasks.fuzz]
+description = "Fuzz arbitrary scripts and arithmetic with independent Go expectations"
+run = """
+go test . -run '^$' -fuzz '^FuzzExecute$' -fuzztime=5s -parallel=2
+go test . -run '^$' -fuzz '^FuzzArithmetic$' -fuzztime=5s -parallel=2
+"""
+
+[tasks.bench]
+run = "go test -run '^$' -bench . -benchmem ."
+
+[tasks.check]
+description = "Vet, build and run the offline regression suite"
+run = """
+go vet ./...
+go build ./...
+go test -count=1 ./...
+"""

@@ -1,0 +1,25 @@
+# Go build and test outputs
+/bin/
+/gongoscript
+/gongoscript.exe
+*.test
+*.test.exe
+*.prof
+*.pprof
+/coverage.out
+/coverage.html
+/conformance-report.json
+
+# Local Go workspace and mise overrides
+/go.work
+/go.work.sum
+/mise.local.toml
+/.mise.local.toml
+
+# Local configuration and editor files
+.env
+.env.*
+!.env.example
+.DS_Store
+/.idea/
+/.vscode/
