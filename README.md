@@ -263,6 +263,8 @@ if out.Status == g.Suspended {
 
 - [Inspection](docs/inspection.md): `InspectWith` shows where a workflow is
   waiting. Local variables and tool arguments are opt-in.
+- [Disposable workers](docs/workers.md): run, inspect or resume in a fresh
+  process per call. OS sandboxing requires separate configuration.
 - [Middleware](docs/middleware.md): wrap local callbacks with `WithMiddleware`.
   Use `NewRequestHandler` in the trusted application to authorize external
   requests before dispatch.
