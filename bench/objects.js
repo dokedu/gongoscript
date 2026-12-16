@@ -1,0 +1,1 @@
+let rows=[]; for (let i=0;i<2000;i++) rows.push({i}); return rows.length

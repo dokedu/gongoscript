@@ -1,0 +1,5 @@
+small	1500	30
+fresh	1500	30
+objects	150	2000
+numeric-loop	3	145003
+closure-recursion	3	17711

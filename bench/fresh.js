@@ -1,0 +1,1 @@
+return [1,2,3,4].map(x=>x*x).reduce((a,b)=>a+b,0)
