@@ -144,6 +144,11 @@ func (m *machine) writeArray(o *object, i int, x value) {
 	if i >= o.arrayLen() && x.K == "hole" {
 		return
 	}
+	if o.SparseLength == 0 && i == len(o.Items) {
+		m.charge(64)
+		o.Items = append(o.Items, x)
+		return
+	}
 	if o.SparseLength == 0 && i-len(o.Items) < 65536 {
 		m.resizeArray(o, i+1)
 		o.Items[i] = x

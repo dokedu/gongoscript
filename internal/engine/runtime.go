@@ -86,13 +86,9 @@ type Program struct {
 type key struct{}
 
 func CallKey(ctx context.Context) string { s, _ := ctx.Value(key{}).(string); return s }
-func NewProgram(source string, limits Limits, hosts map[string]Host, options Options) (*Program, error) {
-	code, err := compile(source)
-	if err != nil {
-		return nil, err
-	}
-	m := &machine{code: code, limits: limits.defaults(), hosts: hosts, state: &state{Options: options, Source: source, ID: rand.Text(), Heap: []*object{nil}}}
-	if err = m.init(); err != nil {
+func (s *Script) Program(limits Limits, hosts map[string]Host, options Options, image Bootstrap) (*Program, error) {
+	m := &machine{code: s.code, limits: limits.defaults(), hosts: hosts, state: &state{Options: options, Source: s.source, ID: rand.Text(), Heap: []*object{nil}}}
+	if err := m.bootstrap(image); err != nil {
 		m.arena.close()
 		return nil, err
 	}
@@ -204,28 +200,27 @@ func (p *Program) Run(ctx context.Context) (result Result, err error) {
 	for _, call := range m.Pending {
 		m.dispatch(call)
 	}
+	cancelled := ctx.Done()
 	for !m.done {
 		if err = ctx.Err(); err != nil {
 			return
 		}
 		if m.ready() {
-			if m.Instructions%128 != 0 && len(m.Pending) == 0 {
-				if err = m.step(); err != nil {
-					return
+			if m.Instructions%128 == 0 || len(m.Pending) != 0 {
+				select {
+				case r := <-p.requests:
+					if m.suspend(r) {
+						return result, ErrSuspended
+					}
+					continue
+				case c := <-ch:
+					m.complete(c)
+					continue
+				default:
 				}
-				continue
 			}
-			select {
-			case r := <-p.requests:
-				if m.suspend(r) {
-					return result, ErrSuspended
-				}
-			case c := <-ch:
-				m.complete(c)
-			default:
-				if err = m.step(); err != nil {
-					return
-				}
+			if err = m.runBatch(cancelled, false); err != nil {
+				return
 			}
 		} else {
 			if len(m.Pending) == 0 {

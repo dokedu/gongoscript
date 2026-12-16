@@ -58,7 +58,7 @@ func (m *machine) accessor(v value, k string, fn value, kind string, hidden bool
 		kind = "set"
 	}
 	if fn.K == "closure" {
-		m.Heap[fn.R].Home = v
+		m.Heap[fn.R].Home = v.R
 		m.Heap[fn.R].Name = kind + " " + k
 	}
 	if hidden {
@@ -75,8 +75,8 @@ func (m *machine) methodDef(c value, k string, fn value, ins instruction) {
 		m.fail("TypeError", "Classes may not have a static property named 'prototype'.")
 	}
 	f := m.Heap[fn.R]
-	f.Home = target
-	f.Owner = c
+	f.Home = target.R
+	f.Owner = c.R
 	f.Name = k
 	if ins.name == "" {
 		m.Heap[target.R].hidden(k, fn)
@@ -86,11 +86,11 @@ func (m *machine) methodDef(c value, k string, fn value, ins instruction) {
 }
 func (m *machine) classConstructor(c, fn value) {
 	o := m.Heap[c.R]
-	o.Ctor = fn
+	o.Ctor = fn.R
 	f := m.Heap[fn.R]
-	f.Owner = c
+	f.Owner = c.R
 	f.Name = o.ClassName
-	f.Home = o.Props["prototype"]
+	f.Home = o.Props["prototype"].R
 	o.Props["length"] = m.get(fn, "length")
 }
 func (m *machine) instantiate(t *task, c, instance value, args []value) {
@@ -102,11 +102,16 @@ func (m *machine) instantiate(t *task, c, instance value, args []value) {
 		obj.ClassName = o.ClassName
 	}
 	t.push(instance)
-	t.push(o.Ctor)
+	// A static initializer can run before the constructor is installed.
+	if o.Ctor == 0 {
+		t.push(value{})
+	} else {
+		t.push(value{K: "closure", R: o.Ctor})
+	}
 	t.Stack = append(t.Stack, args...)
 	m.call(t, len(args))
 	f := t.frame()
-	f.Instance = instance
+	f.Instance = instance.R
 	f.Derived = o.Derived
 	if o.Derived {
 		m.Heap[f.Local].Props["this"] = value{K: "uninitializedThis"}
@@ -120,13 +125,14 @@ func (m *machine) superCall(t *task, args []value) {
 	if m.Heap[f.Local].Props["this"].K != "uninitializedThis" {
 		m.fail("ReferenceError", "Super constructor may only be called once")
 	}
-	base := m.Heap[m.Heap[f.Function].Owner.R].Proto
+	base := m.Heap[m.Heap[f.Function].Owner].Proto
+	instance := value{K: "object", R: f.Instance}
 	if base.K == "class" {
-		m.instantiate(t, base, f.Instance, args)
+		m.instantiate(t, base, instance, args)
 		t.frame().SuperCall = true
 		return
 	}
-	o := m.Heap[f.Instance.R]
+	o := m.Heap[f.Instance]
 	o.Class = base.S
 	o.Failure = "ExecutionFailure"
 	if base.S == "AggregateError" {
@@ -145,8 +151,8 @@ func (m *machine) superCall(t *task, args []value) {
 	if b := arg(args, 1); b.K == "object" && m.has(b, "cause") {
 		o.hidden("cause", m.get(b, "cause"))
 	}
-	m.Heap[f.Local].Props["this"] = f.Instance
-	t.push(f.Instance)
+	m.Heap[f.Local].Props["this"] = instance
+	t.push(instance)
 }
 func (m *machine) prototype(v value) value {
 	if v.R != 0 && m.Heap[v.R].Proto.K != "" {

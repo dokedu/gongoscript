@@ -17,17 +17,19 @@ type value struct {
 	R    int
 }
 
+type boundFunction struct {
+	Target, Receiver value
+}
+
 type object struct {
 	Trace                         string
-	Bound, Receiver               value
+	Bound                         *boundFunction
 	Fixed, Deleted                map[string]bool
 	ClassName, Name               string
-	Ctor, Home, Owner             value
-	Derived                       bool
+	Ctor, Home, Owner             int // Heap indices; constructors are closures.
 	Hidden                        map[string]bool
 	Proto                         value
 	Getters, Setters              map[string]value
-	Frozen, Sealed, NonExtensible bool
 	SparseLength                  int
 	Typed                         *typedData
 	Web                           *webData
@@ -39,7 +41,8 @@ type object struct {
 	Items                         []value
 	Parent, PC                    int
 	Const                         map[string]bool
-	Settled, Rejected             bool
+	Frozen, Sealed, NonExtensible bool
+	Derived, Settled, Rejected    bool
 	Result                        value
 }
 
@@ -146,6 +149,9 @@ func unary(op string, v value) value {
 }
 
 func (m *machine) binary(op string, a, b value) value {
+	if a.K == "number" && b.K == "number" && op != "instanceof" && op != "in" {
+		return m.numberBinary(op, a.N, b.N)
+	}
 	if op == "instanceof" {
 		return boolean(m.instanceOf(a, b))
 	}
@@ -214,7 +220,15 @@ func (m *machine) binary(op string, a, b value) value {
 		x = float64(slices.Compare(jsstring.Encode(a.S), jsstring.Encode(b.S)))
 		y = 0
 	}
+	return m.numberBinary(op, x, y)
+}
+
+func (m *machine) numberBinary(op string, x, y float64) value {
 	switch op {
+	case "==", "===":
+		return boolean(x == y)
+	case "!=", "!==":
+		return boolean(x != y)
 	case "&":
 		return num(float64(int32(x) & int32(y)))
 	case "|":
@@ -265,6 +279,20 @@ func (m *machine) array(items []value) value {
 	return v
 }
 
+// Reserve insertion-order keys in small batches. Cap each slice at its
+// own boundary so adding more properties cannot overwrite another object.
+func (m *machine) reserveKeys(n int) []string {
+	if n == 0 || n > 8 {
+		return nil
+	}
+	if len(m.keyTail) < n {
+		m.keyTail = make([]string, 127) // Fits a 2 KiB block including allocator metadata on 64-bit Go.
+	}
+	keys := m.keyTail[:0:n]
+	m.keyTail = m.keyTail[n:]
+	return keys
+}
+
 func (o *object) put(k string, v value) {
 	if o.Props == nil {
 		o.Props = make(map[string]value)
@@ -282,19 +310,18 @@ func (m *machine) scope(parent int) int {
 }
 
 func (m *machine) find(env int, k string) (*object, value) {
-	for env != 0 {
-		o := m.Heap[env]
-		if v, ok := o.Props[k]; ok {
-			return o, v
-		}
-		env = o.Parent
-	}
-	return nil, value{}
+	o, v, _ := m.resolve(env, k)
+	return o, v
 }
 
 func arrayIndex(k string) (int, bool) {
-	i, e := strconv.Atoi(k)
-	return i, e == nil && i >= 0 && strconv.Itoa(i) == k
+	// Most property names are not indices. Avoid constructing a NumError
+	// for every method lookup and formatting each successful index again.
+	if len(k) == 0 || k[0] < '0' || k[0] > '9' || (k[0] == '0' && len(k) > 1) {
+		return 0, false
+	}
+	i, err := strconv.Atoi(k)
+	return i, err == nil
 }
 
 func (m *machine) get(v value, k string) value {

@@ -238,7 +238,7 @@ func (m *machine) collectionsBuiltin(name string, self value, args []value) (val
 				}
 				if caller.PC > 0 && caller.PC < len(library)+len(m.code) {
 					ins := m.instruction(caller.PC)
-					if ins.op == "fn" && strings.HasPrefix(ins.name, "#pattern") {
+					if ins.op == opFn && strings.HasPrefix(ins.name, "#pattern") {
 						m.invalid("Array destructuring requires a supported iterable value.")
 					}
 				}
@@ -264,7 +264,7 @@ func (m *machine) collectionsBuiltin(name string, self value, args []value) (val
 		if (name == "WeakMap" || name == "WeakSet") && len(m.Tasks) > 0 {
 			if pc := m.Tasks[0].frame().PC; pc > 0 {
 				ins := m.instruction(pc - 1)
-				if ins.op == "new" || ins.op == "spreadCall" && ins.name == "new" {
+				if ins.op == opNew || ins.op == opSpreadCall && ins.name == "new" {
 					return m.boundaryCall(m.Heap[1].Props["__new"+name], value{}, a), true
 				}
 			}

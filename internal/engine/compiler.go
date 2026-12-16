@@ -9,12 +9,14 @@ import (
 )
 
 type instruction struct {
+	loop        *numericLoop
 	start, end  int
 	callee      string
 	initializer bool
+	op          opcode
 	binding     string
 	leave, keep int
-	op, name    string
+	name        string
 	arg         int
 	literal     value
 	params      []string
@@ -49,15 +51,19 @@ var library = func() []instruction {
 	}
 	c := new(compiler)
 	c.gen(root)
-	c.emit("local")
+	c.emit(opLocal)
 	return c.code
 }()
 
 func (m *machine) instruction(pc int) instruction {
+	return *m.instructionAt(pc)
+}
+
+func (m *machine) instructionAt(pc int) *instruction {
 	if pc < len(library) {
-		return library[pc]
+		return &library[pc]
 	}
-	return m.code[pc-len(library)]
+	return &m.code[pc-len(library)]
 }
 
 func compile(source string) (code []instruction, err error) {
@@ -83,36 +89,37 @@ func compile(source string) (code []instruction, err error) {
 	}
 	c.hoist(root)
 	c.gen(root)
-	c.emit("literal")
-	c.emit("return")
+	c.emit(opLiteral)
+	c.emit(opReturn)
+	planLoops(c.code, c.base)
 	return c.code, nil
 }
 
-func (c *compiler) emit(op string) int {
+func (c *compiler) emit(op opcode) int {
 	i := len(c.code)
 	c.code = append(c.code, instruction{op: op, start: c.pos, end: c.end, initializer: c.initializer})
 	return i
 }
 
-func (c *compiler) named(op, name string) {
+func (c *compiler) named(op opcode, name string) {
 	i := c.emit(op)
 	c.code[i].name = name
 }
-func (c *compiler) indexed(op string, n int) {
+func (c *compiler) indexed(op opcode, n int) {
 	i := c.emit(op)
 	c.code[i].arg = n
 }
 func (c *compiler) constant(v value) {
-	i := c.emit("literal")
+	i := c.emit(opLiteral)
 	c.code[i].literal = v
 }
 func (c *compiler) patch(i int) { c.code[i].arg = c.base + len(c.code) }
 func (c *compiler) enter() {
-	c.emit("scope")
+	c.emit(opScope)
 	c.depth++
 }
 func (c *compiler) leave() {
-	c.emit("leave")
+	c.emit(opLeave)
 	c.depth--
 }
 func (c *compiler) iterate(label string, test, body, update func()) {
@@ -121,13 +128,13 @@ func (c *compiler) iterate(label string, test, body, update func()) {
 	c.loop = l
 	start := c.base + len(c.code)
 	test()
-	end := c.emit("false")
+	end := c.emit(opFalse)
 	body()
 	for _, i := range l.continues {
 		c.patch(i)
 	}
 	update()
-	c.indexed("jump", start)
+	c.indexed(opJump, start)
 	c.patch(end)
 	for _, i := range l.breaks {
 		c.patch(i)
@@ -138,7 +145,7 @@ func (c *compiler) iterate(label string, test, body, update func()) {
 func (c *compiler) assign(left, right *syntax.Node, op string, post bool) {
 	if (left.Op == "array" || left.Op == "object") && op == "=" {
 		c.gen(right)
-		c.emit("dup")
+		c.emit(opDup)
 		c.bind(left, "store")
 		return
 	}
@@ -149,62 +156,62 @@ func (c *compiler) assign(left, right *syntax.Node, op string, post bool) {
 	if member {
 		c.gen(left.Args[0])
 		c.gen(left.Args[1])
-		c.emit("memberKey")
+		c.emit(opMemberKey)
 	}
 	if member && (op == "??=" || op == "||=" || op == "&&=") {
-		c.emit("pair")
-		c.emit("get")
-		j := c.emit(op[:2])
+		c.emit(opPair)
+		c.emit(opGet)
+		j := c.emit(syntaxOpcode(op[:2]))
 		c.gen(right)
-		c.emit("set")
-		end := c.emit("jump")
+		c.emit(opSet)
+		end := c.emit(opJump)
 		c.patch(j)
-		c.emit("unpair")
+		c.emit(opUnpair)
 		c.patch(end)
 		return
 	}
 	if (op == "??=" || op == "||=" || op == "&&=") && !member {
 		c.gen(left)
-		j := c.emit(op[:2])
+		j := c.emit(syntaxOpcode(op[:2]))
 		c.gen(right)
-		c.named("store", left.Name)
+		c.named(opStore, left.Name)
 		c.patch(j)
 		return
 	}
 	if op != "=" {
 		if member {
-			c.emit("pair")
-			c.emit("get")
+			c.emit(opPair)
+			c.emit(opGet)
 		} else {
 			c.gen(left)
 		}
 		if post {
-			c.emit("save")
+			c.emit(opSave)
 		}
 		if right == nil {
-			c.indexed("inc", int(op[0]))
+			c.indexed(opInc, int(op[0]))
 		} else {
 			c.gen(right)
 		}
 		if right != nil {
-			c.named("binary", strings.TrimSuffix(op, "="))
+			c.named(opBinary, strings.TrimSuffix(op, "="))
 		}
 	} else {
 		c.gen(right)
 	}
 	if member {
-		c.emit("set")
+		c.emit(opSet)
 	} else {
-		c.named("store", left.Name)
+		c.named(opStore, left.Name)
 	}
 	if post {
-		c.emit("restore")
+		c.emit(opRestore)
 	}
 }
 
 func (c *compiler) gen(n *syntax.Node) {
 	if n == nil {
-		c.emit("literal")
+		c.emit(opLiteral)
 		return
 	}
 	c.nesting++
@@ -219,9 +226,9 @@ func (c *compiler) gen(n *syntax.Node) {
 	switch n.Op {
 	case "interpolation":
 		c.gen(a[0])
-		c.emit("stringify")
+		c.emit(opStringify)
 	case "template":
-		j := c.emit("template")
+		j := c.emit(opTemplate)
 		for _, s := range a {
 			c.code[j].params = append(c.code[j].params, s.Name)
 			if len(s.Args) > 0 {
@@ -233,36 +240,36 @@ func (c *compiler) gen(n *syntax.Node) {
 	case "parameter":
 		c.gen(a[0])
 		if len(a) > 1 {
-			c.emit("dup")
-			c.emit("literal")
-			c.named("binary", "===")
-			j := c.emit("false")
-			c.emit("drop")
+			c.emit(opDup)
+			c.emit(opLiteral)
+			c.named(opBinary, "===")
+			j := c.emit(opFalse)
+			c.emit(opDrop)
 			c.gen(a[1])
 			c.patch(j)
 		}
-		c.named("fn", n.Name)
+		c.named(opFn, n.Name)
 	case "unsupported":
-		c.named("unsupported", n.Name)
+		c.named(opUnsupported, n.Name)
 	case "class":
 		c.gen(a[0])
-		c.named("class", n.Name)
+		c.named(opClass, n.Name)
 		c.enter()
-		c.emit("dup")
-		c.named("const", "this")
+		c.emit(opDup)
+		c.named(opConst, "this")
 		if n.Name != "" {
-			c.emit("dup")
-			c.named("const", n.Name)
+			c.emit(opDup)
+			c.named(opConst, n.Name)
 		}
 		for _, member := range a[1:] {
 			switch member.Op {
 			case "constructor":
 				c.gen(member.Args[0])
-				c.emit("constructor")
+				c.emit(opConstructor)
 			case "method":
 				c.gen(member.Args[0])
 				c.gen(member.Args[1])
-				j := c.emit("methodDef")
+				j := c.emit(opMethodDef)
 				c.code[j].name = member.Name
 				c.code[j].binding = member.Label
 			default:
@@ -274,10 +281,10 @@ func (c *compiler) gen(n *syntax.Node) {
 		old := c.initializer
 		c.initializer = n.Label != "static"
 		defer func() { c.initializer = old }()
-		c.named("load", "this")
+		c.named(opLoad, "this")
 		c.gen(a[0])
 		c.gen(a[1])
-		c.emit("field")
+		c.emit(opField)
 	case "bind":
 		c.gen(a[1])
 		c.bind(a[0], n.Name)
@@ -287,31 +294,31 @@ func (c *compiler) gen(n *syntax.Node) {
 		c.constant(value{K: "bigint", S: n.Name})
 	case "sequence":
 		c.gen(a[0])
-		c.emit("drop")
+		c.emit(opDrop)
 		c.gen(a[1])
 	case "yield":
 		if n.Name == "delegate" {
-			c.emit("literal")
-			c.named("load", "__delegate")
+			c.emit(opLiteral)
+			c.named(opLoad, "__delegate")
 			c.gen(a[0])
 			c.constant(boolean(c.asyncGen))
-			c.indexed("call", 2)
+			c.indexed(opCall, 2)
 			return
 		}
 		c.gen(a[0])
 		if c.asyncGen {
-			c.emit("await")
+			c.emit(opAwait)
 		}
 		if c.relay {
-			c.named("yield", "relay")
+			c.named(opYield, "relay")
 		} else {
-			c.emit("yield")
+			c.emit(opYield)
 		}
 	case "list":
 		for _, s := range a {
 			if s.Op == "let" && len(s.Args) > 0 && s.Args[0].Op == "class" {
 				c.constant(value{K: "tdz"})
-				c.named("fn", s.Name)
+				c.named(opFn, s.Name)
 			}
 		}
 		for _, s := range a {
@@ -320,7 +327,7 @@ func (c *compiler) gen(n *syntax.Node) {
 				c.relay = s.Name == "__delegate"
 				c.gen(s.Args[0])
 				c.relay = old
-				c.named("fn", s.Name)
+				c.named(opFn, s.Name)
 			}
 		}
 		for _, s := range a {
@@ -349,21 +356,21 @@ func (c *compiler) gen(n *syntax.Node) {
 	case "let", "var", "const":
 		if len(a) > 0 && a[0].Op == "class" && n.Op == "let" {
 			c.gen(a[0])
-			c.named("fn", n.Name)
+			c.named(opFn, n.Name)
 			return
 		}
 		if n.Op == "var" && len(a) == 0 {
-			c.named("declare", n.Name)
+			c.named(opDeclare, n.Name)
 			return
 		}
 		if len(a) > 0 {
 			c.gen(a[0])
 		} else {
-			c.emit("literal")
+			c.emit(opLiteral)
 		}
-		c.named(n.Op, n.Name)
+		c.named(syntaxOpcode(n.Op), n.Name)
 	case "load":
-		c.named("load", n.Name)
+		c.named(opLoad, n.Name)
 	case "number":
 		v, _ := strconv.ParseFloat(n.Name, 64)
 		c.constant(num(v))
@@ -372,14 +379,14 @@ func (c *compiler) gen(n *syntax.Node) {
 	case "return", "drop", "throw":
 		c.gen(a[0])
 		if n.Op == "return" && c.asyncGen {
-			c.emit("await")
+			c.emit(opAwait)
 		}
-		c.emit(n.Op)
+		c.emit(syntaxOpcode(n.Op))
 	case "if", "cond":
 		c.gen(a[0])
-		alt := c.emit("false")
+		alt := c.emit(opFalse)
 		c.gen(a[1])
-		end := c.emit("jump")
+		end := c.emit(opJump)
 		c.patch(alt)
 		if len(a) > 2 {
 			c.gen(a[2])
@@ -396,8 +403,8 @@ func (c *compiler) gen(n *syntax.Node) {
 			c.patch(i)
 		}
 		c.gen(a[1])
-		c.named("unary", "!")
-		c.indexed("false", start)
+		c.named(opUnary, "!")
+		c.indexed(opFalse, start)
 		for _, i := range l.breaks {
 			c.patch(i)
 		}
@@ -409,7 +416,7 @@ func (c *compiler) gen(n *syntax.Node) {
 		if a[0] != nil {
 			c.gen(a[0])
 			if captures(n) {
-				c.emit("clone")
+				c.emit(opClone)
 			}
 		}
 		c.iterate(n.Label, func() {
@@ -420,7 +427,7 @@ func (c *compiler) gen(n *syntax.Node) {
 			}
 		}, func() { c.gen(a[3]) }, func() {
 			if captures(n) {
-				c.emit("clone")
+				c.emit(opClone)
 			}
 			if a[2] != nil {
 				c.gen(a[2])
@@ -437,7 +444,7 @@ func (c *compiler) gen(n *syntax.Node) {
 		if l == nil || l.block && n.Op == "continue" {
 			panic(&Failure{"ParseError", "invalid branch"})
 		}
-		j := c.emit("branch")
+		j := c.emit(opBranch)
 		c.code[j].leave = c.depth - l.depth
 		c.code[j].keep = l.handlers
 		if n.Op == "break" {
@@ -446,33 +453,33 @@ func (c *compiler) gen(n *syntax.Node) {
 			l.continues = append(l.continues, j)
 		}
 	case "finally":
-		h := c.emit("finally")
+		h := c.emit(opFinally)
 		c.handlers++
 		c.gen(a[0])
 		c.handlers--
-		c.emit("normal")
+		c.emit(opNormal)
 		c.patch(h)
 		c.gen(a[1])
-		c.emit("complete")
+		c.emit(opComplete)
 	case "try":
-		handler := c.emit("try")
+		handler := c.emit(opTry)
 		c.handlers++
 		c.gen(a[0])
 		c.handlers--
-		c.emit("endtry")
-		end := c.emit("jump")
+		c.emit(opEndtry)
+		end := c.emit(opJump)
 		c.patch(handler)
 		c.enter()
-		c.named("let", n.Name)
+		c.named(opLet, n.Name)
 		c.gen(a[1])
 		c.leave()
 		c.patch(end)
 	case "closure":
-		i := c.emit("closure")
+		i := c.emit(opClosure)
 		c.code[i].binding = n.Label
 		c.code[i].params = n.Params
 		c.code[i].name = n.Name
-		skip := c.emit("jump")
+		skip := c.emit(opJump)
 		handlers, async := c.handlers, c.asyncGen
 		c.handlers = 0
 		c.asyncGen = n.Name == "asyncgenerator"
@@ -483,19 +490,19 @@ func (c *compiler) gen(n *syntax.Node) {
 			for _, param := range a[1].Args {
 				if param.Op == "parameter" {
 					c.constant(value{K: "tdz"})
-					c.named("fn", param.Name)
+					c.named(opFn, param.Name)
 				}
 			}
 			c.gen(a[1])
-			c.emit("local")
+			c.emit(opLocal)
 		}
 		if strings.Contains(n.Name, "generator") {
-			c.named("generatorStart", n.Name)
+			c.named(opGeneratorStart, n.Name)
 		}
 		c.hoist(a[0])
 		c.gen(a[0])
-		c.emit("literal")
-		c.emit("return")
+		c.emit(opLiteral)
+		c.emit(opReturn)
 		c.patch(skip)
 		c.loop = outer
 		c.depth = depth
@@ -510,24 +517,24 @@ func (c *compiler) gen(n *syntax.Node) {
 		c.gen(a[0])
 		switch op {
 		case "&&", "||", "??":
-			j := c.emit(op)
+			j := c.emit(syntaxOpcode(op))
 			c.gen(a[1])
 			c.patch(j)
 		default:
 			c.gen(a[1])
-			c.named("binary", op)
+			c.named(opBinary, op)
 		}
 	case "unary", "post":
 		if n.Name == "delete" {
 			if a[0].Op == "load" && a[0].Name != "null" && a[0].Name != "true" && a[0].Name != "false" {
-				c.emit("deleteName")
+				c.emit(opDeleteName)
 				return
 			}
 			if a[0].Op == "optional" {
 				c.gen(a[0].Args[0])
-				j := c.emit("optionalDelete")
+				j := c.emit(opOptionalDelete)
 				c.gen(a[0].Args[1])
-				c.emit("delete")
+				c.emit(opDelete)
 				c.patch(j)
 				return
 			}
@@ -535,13 +542,13 @@ func (c *compiler) gen(n *syntax.Node) {
 				c.gen(a[0].Args[0])
 				c.gen(a[0].Args[1])
 				if a[0].Args[0].Name == "super" {
-					c.emit("deleteSuper")
+					c.emit(opDeleteSuper)
 				} else {
-					c.emit("delete")
+					c.emit(opDelete)
 				}
 			} else {
 				c.gen(a[0])
-				c.emit("drop")
+				c.emit(opDrop)
 				c.constant(boolean(true))
 			}
 			return
@@ -552,14 +559,14 @@ func (c *compiler) gen(n *syntax.Node) {
 			return
 		}
 		if a[0].Op == "load" && op == "typeof" {
-			c.named("lookup", a[0].Name)
+			c.named(opLookup, a[0].Name)
 		} else {
 			c.gen(a[0])
 		}
 		if op == "await" {
-			c.emit("await")
+			c.emit(opAwait)
 		} else {
-			c.named("unary", op)
+			c.named(opUnary, op)
 		}
 	case "optional", "optionalCall":
 		c.chain(n)
@@ -569,7 +576,7 @@ func (c *compiler) gen(n *syntax.Node) {
 		}
 		c.gen(a[0])
 		c.gen(a[1])
-		c.emit("get")
+		c.emit(opGet)
 	case "new", "call":
 		if n.Op == "call" && c.chain(n) {
 			return
@@ -577,42 +584,42 @@ func (c *compiler) gen(n *syntax.Node) {
 		if a[0].Op == "get" {
 			c.gen(a[0].Args[0])
 			c.gen(a[0].Args[1])
-			c.emit("method")
+			c.emit(opMethod)
 		} else {
-			c.emit("literal")
+			c.emit(opLiteral)
 			c.gen(a[0])
 		}
 		if c.elements(a[1:]) {
-			c.named("spreadCall", n.Op)
+			c.named(opSpreadCall, n.Op)
 		} else {
-			c.indexed(n.Op, len(a)-1)
+			c.indexed(syntaxOpcode(n.Op), len(a)-1)
 		}
 		if len(a) < 2 || a[1].Op != "template" {
 			c.code[len(c.code)-1].callee = calleeName(a[0])
 		}
 	case "array":
 		if !c.elements(a) {
-			c.indexed("array", len(a))
+			c.indexed(opArray, len(a))
 		}
 	case "object":
-		c.emit("object")
+		c.indexed(opObject, len(a)/2)
 		for i := 0; i < len(a); i += 2 {
-			c.emit("dup")
+			c.emit(opDup)
 			if a[i] == nil {
 				c.gen(a[i+1])
-				c.emit("merge")
+				c.emit(opMerge)
 				continue
 			}
 			c.gen(a[i])
-			c.emit("key")
+			c.emit(opKey)
 			if a[i+1].Op == "getter" || a[i+1].Op == "setter" {
 				c.gen(a[i+1].Args[0])
-				c.named("accessor", a[i+1].Op)
+				c.named(opAccessor, a[i+1].Op)
 				continue
 			}
 			c.gen(a[i+1])
-			c.emit("define")
-			c.emit("drop")
+			c.emit(opDefine)
+			c.emit(opDrop)
 		}
 	default:
 		panic("unsupported syntax: " + n.Op)
@@ -622,66 +629,66 @@ func (c *compiler) bind(n *syntax.Node, kind string) {
 	switch n.Op {
 	case "get":
 		if n.Args[0].Name == "super" {
-			c.named("unsupported", "Destructuring into super.x is not supported.")
+			c.named(opUnsupported, "Destructuring into super.x is not supported.")
 			return
 		}
 		c.gen(n.Args[0])
 		c.gen(n.Args[1])
-		c.emit("rotate")
-		c.emit("set")
-		c.emit("drop")
+		c.emit(opRotate)
+		c.emit(opSet)
+		c.emit(opDrop)
 	case "load":
-		c.named(kind, n.Name)
+		c.named(syntaxOpcode(kind), n.Name)
 		if kind == "store" {
-			c.emit("drop")
+			c.emit(opDrop)
 		}
 	case "array":
 		c.arrayPattern(n, kind)
 	case "object":
-		c.emit("destructure")
+		c.emit(opDestructure)
 		for i := 0; i < len(n.Args); i++ {
 			target := n.Args[i]
 			if target != nil && target.Op == "hole" {
 				continue
 			}
-			c.emit("dup")
+			c.emit(opDup)
 			if n.Op == "object" {
 				if target == nil {
-					j := c.emit("objectRest")
+					j := c.emit(opObjectRest)
 					for p := 0; p < i; p += 2 {
 						c.code[j].params = append(c.code[j].params, n.Args[p].Name)
 					}
 				} else {
 					c.gen(target)
-					c.emit("get")
+					c.emit(opGet)
 				}
 				i++
 				target = n.Args[i]
 			} else if target.Op == "spread" {
-				c.indexed("rest", i)
+				c.indexed(opRest, i)
 				target = target.Args[0]
 			} else {
 				c.constant(num(float64(i)))
-				c.emit("get")
+				c.emit(opGet)
 			}
 			c.bind(target, kind)
 		}
-		c.emit("drop")
+		c.emit(opDrop)
 	case "binary":
 		if n.Name != "=" {
 			panic("invalid binding pattern")
 		}
-		c.emit("dup")
-		c.emit("literal")
-		c.named("binary", "===")
-		j := c.emit("false")
-		c.emit("drop")
+		c.emit(opDup)
+		c.emit(opLiteral)
+		c.named(opBinary, "===")
+		j := c.emit(opFalse)
+		c.emit(opDrop)
 		c.gen(n.Args[1])
 		c.patch(j)
 		c.bind(n.Args[0], kind)
 	default:
 		if n.Op == "get" && n.Args[0].Name == "super" {
-			c.named("unsupported", "Destructuring into super.x is not supported.")
+			c.named(opUnsupported, "Destructuring into super.x is not supported.")
 			return
 		}
 		panic("unsupported binding " + n.Op)
@@ -700,17 +707,17 @@ func (c *compiler) elements(args []*syntax.Node) bool {
 		}
 		return false
 	}
-	c.indexed("array", 0)
+	c.indexed(opArray, 0)
 	for _, arg := range args {
 		if arg.Op == "spread" {
-			c.emit("literal")
-			c.named("load", "__collect")
+			c.emit(opLiteral)
+			c.named(opLoad, "__collect")
 			c.gen(arg.Args[0])
-			c.indexed("call", 1)
-			c.emit("extend")
+			c.indexed(opCall, 1)
+			c.emit(opExtend)
 		} else {
 			c.gen(arg)
-			c.emit("append")
+			c.emit(opAppend)
 		}
 	}
 	return true
@@ -725,76 +732,76 @@ func (c *compiler) forOf(n *syntax.Node) {
 		close = "__asyncClose"
 	}
 	c.enter()
-	c.emit("literal")
-	c.named("load", "__iterator")
+	c.emit(opLiteral)
+	c.named(opLoad, "__iterator")
 	if a[0].Op == "let" || a[0].Op == "const" {
 		if target := a[0].Args[0]; target.Op == "load" {
 			c.constant(value{K: "tdz"})
-			c.named("let", target.Name)
+			c.named(opLet, target.Name)
 		}
 	}
 	c.gen(a[1])
 	c.constant(boolean(async))
-	c.indexed("call", 2)
-	c.named("const", "#iter")
-	c.emit("literal")
-	c.named("let", "#result")
+	c.indexed(opCall, 2)
+	c.named(opConst, "#iter")
+	c.emit(opLiteral)
+	c.named(opLet, "#result")
 	call := func(name string) {
-		c.emit("literal")
-		c.named("load", name)
-		c.named("load", "#iter")
-		c.indexed("call", 1)
+		c.emit(opLiteral)
+		c.named(opLoad, name)
+		c.named(opLoad, "#iter")
+		c.indexed(opCall, 1)
 		if async {
-			c.emit("await")
+			c.emit(opAwait)
 		}
 	}
-	h := c.emit("finally")
+	h := c.emit(opFinally)
 	c.handlers++
 	c.iterate(n.Label, func() {
 		if async {
-			c.emit("literal")
-			c.named("load", "__result")
+			c.emit(opLiteral)
+			c.named(opLoad, "__result")
 		}
 		call(read)
 		if async {
-			c.indexed("call", 1)
+			c.indexed(opCall, 1)
 		}
-		c.named("store", "#result")
+		c.named(opStore, "#result")
 		c.constant(str("done"))
-		c.emit("get")
-		c.named("unary", "!")
+		c.emit(opGet)
+		c.named(opUnary, "!")
 	}, func() {
-		c.named("load", "#iter")
+		c.named(opLoad, "#iter")
 		c.constant(str("active"))
 		c.constant(boolean(true))
-		c.emit("set")
-		c.emit("drop")
+		c.emit(opSet)
+		c.emit(opDrop)
 		c.enter()
-		c.named("load", "#result")
+		c.named(opLoad, "#result")
 		c.constant(str("value"))
-		c.emit("get")
+		c.emit(opGet)
 		c.bind(a[0].Args[0], a[0].Op)
 		c.code[len(c.code)-1].binding = "iteration"
 		c.gen(a[2])
 		c.leave()
 	}, func() {})
 	c.handlers--
-	c.emit("normal")
+	c.emit(opNormal)
 	c.patch(h)
-	c.named("load", "#iter")
+	c.named(opLoad, "#iter")
 	c.constant(str("active"))
-	c.emit("get")
-	skip := c.emit("false")
-	catch := c.emit("try")
+	c.emit(opGet)
+	skip := c.emit(opFalse)
+	catch := c.emit(opTry)
 	call(close)
-	c.emit("drop")
-	c.emit("endtry")
-	end := c.emit("jump")
+	c.emit(opDrop)
+	c.emit(opEndtry)
+	end := c.emit(opJump)
 	c.patch(catch)
-	c.emit("closeError")
+	c.emit(opCloseError)
 	c.patch(end)
 	c.patch(skip)
-	c.emit("complete")
+	c.emit(opComplete)
 	c.leave()
 }
 func (c *compiler) hoist(n *syntax.Node) {
@@ -802,7 +809,7 @@ func (c *compiler) hoist(n *syntax.Node) {
 		return
 	}
 	if n.Op == "var" && n.Name != "" {
-		c.named("declare", n.Name)
+		c.named(opDeclare, n.Name)
 	}
 	for _, x := range n.Args {
 		c.hoist(x)
@@ -812,7 +819,7 @@ func (c *compiler) hoist(n *syntax.Node) {
 func (c *compiler) switchStmt(n *syntax.Node) {
 	c.gen(n.Args[0])
 	c.enter()
-	c.named("const", "#switch")
+	c.named(opConst, "#switch")
 	l := &loop{label: n.Label, depth: c.depth, handlers: c.handlers, parent: c.loop, selection: true}
 	c.loop = l
 	var labels []int
@@ -821,7 +828,7 @@ func (c *compiler) switchStmt(n *syntax.Node) {
 		for _, fn := range cl.Args[1:] {
 			if fn.Op == "function" {
 				c.gen(fn.Args[0])
-				c.named("fn", fn.Name)
+				c.named(opFn, fn.Name)
 			}
 		}
 		if cl.Args[0] == nil {
@@ -833,12 +840,12 @@ func (c *compiler) switchStmt(n *syntax.Node) {
 			labels = append(labels, -1)
 			continue
 		}
-		c.named("load", "#switch")
+		c.named(opLoad, "#switch")
 		c.gen(cl.Args[0])
-		c.named("binary", "!==")
-		labels = append(labels, c.emit("false"))
+		c.named(opBinary, "!==")
+		labels = append(labels, c.emit(opFalse))
 	}
-	fallback := c.emit("jump")
+	fallback := c.emit(opJump)
 	for i, cl := range n.Args[1:] {
 		if i == def {
 			c.patch(fallback)
@@ -862,24 +869,24 @@ func (c *compiler) switchStmt(n *syntax.Node) {
 }
 func (c *compiler) arrayPattern(n *syntax.Node, kind string) {
 	key := fmt.Sprintf("#pattern%d", len(c.code))
-	c.named("fn", key)
-	c.emit("literal")
-	c.named("load", "__iterator")
-	c.named("load", key)
+	c.named(opFn, key)
+	c.emit(opLiteral)
+	c.named(opLoad, "__iterator")
+	c.named(opLoad, key)
 	c.constant(boolean(false))
-	c.indexed("call", 2)
-	c.named("fn", key)
-	h := c.emit("finally")
+	c.indexed(opCall, 2)
+	c.named(opFn, key)
+	h := c.emit(opFinally)
 	c.handlers++
 	for _, node := range n.Args {
-		c.emit("literal")
-		c.named("load", "__takeItem")
-		c.named("load", key)
+		c.emit(opLiteral)
+		c.named(opLoad, "__takeItem")
+		c.named(opLoad, key)
 		rest := node.Op == "spread"
 		c.constant(boolean(rest))
-		c.indexed("call", 2)
+		c.indexed(opCall, 2)
 		if node.Op == "hole" {
-			c.emit("drop")
+			c.emit(opDrop)
 			continue
 		}
 		if rest {
@@ -888,20 +895,20 @@ func (c *compiler) arrayPattern(n *syntax.Node, kind string) {
 		c.bind(node, kind)
 	}
 	c.handlers--
-	c.emit("normal")
+	c.emit(opNormal)
 	c.patch(h)
-	trap := c.emit("try")
-	c.emit("literal")
-	c.named("load", "__close")
-	c.named("load", key)
-	c.indexed("call", 1)
-	c.emit("drop")
-	c.emit("endtry")
-	end := c.emit("jump")
+	trap := c.emit(opTry)
+	c.emit(opLiteral)
+	c.named(opLoad, "__close")
+	c.named(opLoad, key)
+	c.indexed(opCall, 1)
+	c.emit(opDrop)
+	c.emit(opEndtry)
+	end := c.emit(opJump)
 	c.patch(trap)
-	c.emit("closeError")
+	c.emit(opCloseError)
 	c.patch(end)
-	c.emit("complete")
+	c.emit(opComplete)
 }
 func captures(n *syntax.Node) bool {
 	if n == nil {
@@ -965,9 +972,9 @@ func (c *compiler) chain(n *syntax.Node) bool {
 	for i := len(links) - 1; i >= 0; i-- {
 		link := links[i]
 		if link.Op == "optional" || link.Op == "optionalCall" {
-			op := "optional"
+			op := opOptional
 			if method {
-				op = "optionalMethod"
+				op = opOptionalMethod
 			}
 			exit = append(exit, c.emit(op))
 		}
@@ -975,18 +982,18 @@ func (c *compiler) chain(n *syntax.Node) bool {
 			c.gen(link.Args[1])
 			method = i > 0 && (links[i-1].Op == "call" || links[i-1].Op == "optionalCall")
 			if method {
-				c.emit("method")
+				c.emit(opMethod)
 			} else {
-				c.emit("get")
+				c.emit(opGet)
 			}
 		} else {
 			if !method {
-				c.emit("receiver")
+				c.emit(opReceiver)
 			}
 			if c.elements(link.Args[1:]) {
-				c.named("spreadCall", "call")
+				c.named(opSpreadCall, "call")
 			} else {
-				c.indexed("call", len(link.Args)-1)
+				c.indexed(opCall, len(link.Args)-1)
 			}
 			c.code[len(c.code)-1].callee = calleeName(link.Args[0])
 			method = false

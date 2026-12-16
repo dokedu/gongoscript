@@ -52,6 +52,24 @@ func main() {
 Host arguments and results cross the boundary as JSON-compatible copies.
 Use `WithHost` with `Host{Async: true, Fn: ...}` to return a promise.
 
+## Reuse a script
+
+Each runtime caches up to 64 recently used scripts, subject to source and
+bytecode size limits. Use `Compile` to keep a script available even after
+the cache evicts it:
+
+```go
+script, err := rt.Compile("return tools.double(21)")
+if err != nil {
+    return err
+}
+result, err := script.Execute(ctx)
+```
+
+You can call `script.Execute` concurrently. Each run gets fresh globals and
+its own resource budget. Host functions must be safe for concurrent calls.
+Use `script.Program()` to create a run you can suspend.
+
 ## Suspend and resume
 
 1. Compile with `rt.Program(source)` and start `p.Run(ctx)` in a goroutine.
@@ -77,7 +95,9 @@ VM frames so they can suspend and resume.
 Use `g.WithStandardGlobals()` for the Psychoscript compatibility settings.
 This enables circular assignment checks and a module loader for the built-in
 `buffer`, `url` and `util` exports. The `Function` constructor rejects dynamic
-code. Use `g.WithAwaitHostPromises()` to resolve nested promises and drop
+code. Neither `require` nor `import` exposes the filesystem, including
+`node:fs` and `node:fs/promises`. The benchmark driver reads its input files
+outside the interpreter. Use `g.WithAwaitHostPromises()` to resolve nested promises and drop
 functions when translating host arguments.
 
 Defaults: one million instructions, a cumulative 32 MiB VM allocation budget,
@@ -92,6 +112,7 @@ runtime or external Go modules are required.
 
 | Command | What it checks |
 | --- | --- |
+| `mise exec -- ./bench/run.sh --go-only` | Measure five workloads offline. See [bench](bench/README.md) for the comparison with Psychoscript. |
 | `mise run check` | Vet, build, and run all regression tests, including the CLI and fuzz seeds |
 | `mise run conformance` | Compare every pinned Psychoscript fixture and write `conformance-report.json` |
 | `mise run strict` | Same comparison, but fail for every applicable case without a verified match |

@@ -47,7 +47,7 @@ func (m *machine) transfer(t *task, r completionRecord) error {
 			if f.Override != nil {
 				r.Value = *f.Override
 			}
-			if f.Instance.K != "" && r.Value.R == 0 {
+			if f.Instance != 0 && r.Value.R == 0 {
 				if f.Derived && r.Value.K != "" {
 					m.fail("TypeError", "Derived constructors may only return object or undefined")
 				}
@@ -61,6 +61,9 @@ func (m *machine) transfer(t *task, r completionRecord) error {
 				caller := &t.Frames[len(t.Frames)-2]
 				m.Heap[caller.Local].Props["this"] = r.Value
 			}
+		}
+		if f.Recycle {
+			m.releaseScope(f.Local)
 		}
 		t.Stack = t.Stack[:f.Base]
 		t.Frames = t.Frames[:len(t.Frames)-1]

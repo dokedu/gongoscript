@@ -83,6 +83,11 @@ func (m *machine) checkSnapshotSize() error {
 	remaining := 64 << 20
 	count := func(v value) { remaining -= len(v.S) + len(v.K) + 16 }
 	for _, obj := range m.Heap {
+		if obj.Class == slotClass {
+			for _, k := range obj.Keys {
+				remaining -= 2 * len(k)
+			}
+		}
 		for _, v := range obj.Items {
 			count(v)
 		}

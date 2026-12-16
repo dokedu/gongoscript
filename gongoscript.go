@@ -28,18 +28,21 @@ var (
 )
 
 type Runtime struct {
-	options engine.Options
-	limits  Limits
-	hosts   map[string]Host
+	cache     *engine.Cache
+	bootstrap engine.Bootstrap
+	options   engine.Options
+	limits    Limits
+	hosts     map[string]Host
 }
 
 type Option func(*Runtime)
 
 func New(opts ...Option) *Runtime {
-	rt := &Runtime{hosts: map[string]Host{}}
+	rt := &Runtime{cache: new(engine.Cache), hosts: map[string]Host{}}
 	for _, opt := range opts {
 		opt(rt)
 	}
+	rt.bootstrap = engine.NewBootstrap(rt.options, rt.hosts)
 	return rt
 }
 
@@ -59,8 +62,42 @@ func WithFunction(name string, fn func(context.Context, []any) (any, error)) Opt
 
 // CallKey is stable across retries of an idempotent host call.
 func CallKey(ctx context.Context) string { return engine.CallKey(ctx) }
+
+// Compiled is reusable across goroutines. Each run has its own globals and limits.
+type Compiled struct {
+	rt     *Runtime
+	script *engine.Script
+}
+
+// Compile parses source without starting a VM. A Compiled retains its runtime's host bindings.
+func (r *Runtime) Compile(source string) (*Compiled, error) {
+	s, err := r.cache.Compile(source)
+	if err != nil {
+		return nil, err
+	}
+	return &Compiled{r, s}, nil
+}
+
+// Program creates a fresh, suspendable execution.
+func (c *Compiled) Program() (*Program, error) {
+	return c.script.Program(c.rt.limits, c.rt.hosts, c.rt.options, c.rt.bootstrap)
+}
+
+// Execute runs the compiled script in a fresh VM.
+func (c *Compiled) Execute(ctx context.Context) (Result, error) {
+	p, err := c.Program()
+	if err != nil {
+		return Result{}, err
+	}
+	return p.Run(ctx)
+}
+
 func (r *Runtime) Program(source string) (*Program, error) {
-	return engine.NewProgram(source, r.limits, r.hosts, r.options)
+	c, err := r.Compile(source)
+	if err != nil {
+		return nil, err
+	}
+	return c.Program()
 }
 
 func (r *Runtime) Execute(ctx context.Context, source string) (Result, error) {

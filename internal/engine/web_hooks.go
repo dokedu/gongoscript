@@ -306,7 +306,7 @@ func (m *machine) webBuiltin(name string, self value, args []value) (value, bool
 		if pc := m.Tasks[0].frame().PC; pc > 0 {
 			ins = m.instruction(pc - 1)
 		}
-		construct := ins.op == "new" || ins.op == "spreadCall" && ins.name == "new"
+		construct := ins.op == opNew || ins.op == opSpreadCall && ins.name == "new"
 		switch name {
 		case "URIError":
 			return m.exception(name, m.stringify(a), "ExecutionFailure"), true

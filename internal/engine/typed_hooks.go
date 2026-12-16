@@ -274,7 +274,7 @@ func (m *machine) typedBuiltin(name string, self value, args []value) (value, bo
 			if pc > 0 {
 				ins = m.instruction(pc - 1)
 			}
-			if ins.op != "new" && !(ins.op == "spreadCall" && ins.name == "new") {
+			if ins.op != opNew && !(ins.op == opSpreadCall && ins.name == "new") {
 				m.fail("TypeError", "Constructor "+name+" requires 'new'.")
 			}
 		}

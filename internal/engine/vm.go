@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,14 +23,14 @@ type state struct {
 }
 
 type frame struct {
-	Instance             value
-	Derived, SuperCall   bool
-	Override             *value
-	Depth                int
-	Function             int
-	PC, Env, Base, Local int
-	Handlers             []handler
-	Pending              []completionRecord
+	Instance                    int
+	Derived, SuperCall, Recycle bool
+	Override                    *value
+	Depth                       int
+	Function                    int
+	PC, Env, Base, Local        int
+	Handlers                    []handler
+	Pending                     []completionRecord
 }
 
 type handler struct {
@@ -53,13 +52,15 @@ type task struct {
 // machine binds snapshot state to process-local code and host functions.
 type machine struct {
 	*state
-	arena    objectArena
-	code     []instruction
-	limits   Limits
-	dispatch func(pending)
-	hosts    map[string]Host
-	done     bool
-	result   value
+	arena     objectArena
+	keyTail   []string
+	freeScope int
+	code      []instruction
+	limits    Limits
+	dispatch  func(pending)
+	hosts     map[string]Host
+	done      bool
+	result    value
 }
 
 type thrown struct{ v value }
@@ -129,8 +130,8 @@ func (m *machine) call(t *task, n int) {
 	case "bound":
 		o := m.Heap[fun.R]
 		vals := append(slices.Clone(o.Items), args...)
-		t.push(o.Receiver)
-		t.push(o.Bound)
+		t.push(o.Bound.Receiver)
+		t.push(o.Bound.Target)
 		t.Stack = append(t.Stack, vals...)
 		m.call(t, len(vals))
 	case "class":
@@ -148,8 +149,7 @@ func (m *machine) call(t *task, n int) {
 			if fun.S == "bind" {
 				b := m.alloc("bound")
 				o := m.Heap[b.R]
-				o.Bound = receiver
-				o.Receiver = arg(args, 0)
+				o.Bound = &boundFunction{Target: receiver, Receiver: arg(args, 0)}
 				o.Items = slices.Clone(args[min(1, len(args)):])
 				o.Name = "bound " + m.get(receiver, "name").S
 				t.push(b)
@@ -284,7 +284,7 @@ func (m *machine) call(t *task, n int) {
 		}
 	case "closure":
 		fn := m.Heap[fun.R]
-		ins := m.instruction(fn.PC)
+		ins := m.instructionAt(fn.PC)
 		depth := t.frame().Depth
 		if fn.PC >= len(library) {
 			depth++
@@ -295,40 +295,42 @@ func (m *machine) call(t *task, n int) {
 			}
 			panic(ErrDepthLimit)
 		}
-		env := m.scope(fn.Parent)
+		env := m.callScope(fn.Parent)
 		o := m.Heap[env]
+		o.initCallBindings(fn, ins)
 		if ins.binding != "" {
-			o.put(ins.binding, fun)
+			o.bind(ins.binding, fun)
 			o.Const = map[string]bool{ins.binding: true}
 		}
 		if !strings.HasSuffix(ins.name, "arrow") {
-			o.put("this", receiver)
-			if fn.Home.K != "" {
-				o.put("super", value{K: "super", R: fn.Home.R})
+			o.bind("this", receiver)
+			if fn.Home != 0 {
+				o.bind("super", value{K: "super", R: fn.Home})
 			}
 			if fn.PC < len(library) {
-				o.put("arguments", m.array(args))
+				o.bind("arguments", m.array(args))
 			} else {
 				av := m.alloc("object")
 				ao := m.Heap[av.R]
 				ao.Class = "Arguments"
+				ao.Keys = m.reserveKeys(2 + len(args))
 				ao.hidden("length", num(float64(len(args))))
 				ao.hidden("Symbol.iterator", m.Heap[1].Props["__argumentValues"])
 				for i, x := range args {
 					ao.put(strconv.Itoa(i), x)
 				}
-				o.put("arguments", av)
+				o.bind("arguments", av)
 			}
 		}
 		m.charge(len(ins.params) * 96)
 		for i, k := range ins.params {
 			if rest, ok := strings.CutPrefix(k, "..."); ok {
-				o.put(rest, m.array(args[min(i, n):]))
+				o.bind(rest, m.array(args[min(i, n):]))
 			} else {
-				o.put(k, arg(args, i))
+				o.bind(k, arg(args, i))
 			}
 		}
-		f := frame{Depth: depth, Function: fun.R, PC: fn.PC + 2, Env: env, Local: env, Base: start}
+		f := frame{Recycle: ins.name == "arrow", Depth: depth, Function: fun.R, PC: fn.PC + 2, Env: env, Local: env, Base: start}
 		if ins.name == "async" || ins.name == "asyncarrow" {
 			p := m.alloc("promise")
 			t.push(p)
@@ -373,7 +375,13 @@ func (m *machine) ready() bool {
 	return false
 }
 
-func (m *machine) step() (err error) {
+func (m *machine) step() error {
+	return m.runBatch(nil, true)
+}
+
+// runBatch keeps one task under a single exception handler. Nested callbacks
+// and bootstrap use step to retain their exact single-instruction boundary.
+func (m *machine) runBatch(cancelled <-chan struct{}, single bool) (err error) {
 	t := m.Tasks[0]
 	defer func() {
 		if e := recover(); e != nil {
@@ -401,376 +409,402 @@ func (m *machine) step() (err error) {
 		}
 		t.push(p.Result)
 	}
-	if m.Instructions >= m.limits.MaxInstructions {
-		return ErrInstructionLimit
-	}
-	m.Instructions++
-	f := t.frame()
-	ins := m.instruction(f.PC)
-	f.PC++
-	switch ins.op {
-	case "literal":
-		t.push(ins.literal)
-	case "dup":
-		t.push(t.top())
-	case "pair":
-		t.Stack = append(t.Stack, t.Stack[len(t.Stack)-2:]...)
-	case "drop":
-		t.pop()
-	case "save":
-		t.Saved = t.top()
-	case "restore":
-		t.pop()
-		t.push(t.Saved)
-	case "generatorStart":
-		v := m.alloc("generator")
-		saved := *f
-		saved.Base = 0
-		t.Frames = t.Frames[:len(t.Frames)-1]
-		child := &task{Frames: []frame{saved}, Generator: v.R}
-		m.Heap[v.R].PC = f.Function
-		m.Heap[v.R].Generator = &generator{Task: child, Async: strings.HasPrefix(ins.name, "async")}
-		t.push(v)
-	case "local":
-		f.Env = m.scope(f.Env)
-		f.Local = f.Env
-	case "declare":
-		o := m.Heap[f.Local]
-		if _, ok := o.Props[ins.name]; !ok {
-			o.put(ins.name, value{})
+	for {
+		if m.Instructions >= m.limits.MaxInstructions {
+			return ErrInstructionLimit
 		}
-	case "fn":
-		x := t.pop()
-		if ins.binding != "iteration" && x.K == "closure" && m.Heap[x.R].Name == "" {
-			m.Heap[x.R].Name = ins.name
-		}
-		m.Heap[f.Env].put(ins.name, x)
-	case "scope":
-		f.Env = m.scope(f.Env)
-	case "leave":
-		f.Env = m.Heap[f.Env].Parent
-	case "clone":
-		old := m.Heap[f.Env]
-		f.Env = m.scope(old.Parent)
-		env := m.Heap[f.Env]
-		m.charge(len(old.Props) * 96)
-		env.Props = maps.Clone(old.Props)
-		env.Const = maps.Clone(old.Const)
-	case "let", "const", "var":
-		id := f.Env
-		if ins.op == "var" {
-			id = f.Local
-		}
-		o := m.Heap[id]
-		if _, exists := o.Props[ins.name]; exists && (ins.op != "var" || o.Const[ins.name]) {
-			raise("duplicate binding " + ins.name)
-		}
-		if ins.op == "const" {
-			if o.Const == nil {
-				o.Const = map[string]bool{}
-			}
-			o.Const[ins.name] = true
-		}
-		m.charge(96)
-		x := t.pop()
-		if ins.binding != "iteration" && x.K == "closure" && m.Heap[x.R].Name == "" {
-			m.Heap[x.R].Name = ins.name
-		}
-		o.put(ins.name, x)
-	case "load", "lookup", "store":
-		o, v := m.find(f.Env, ins.name)
-		if v.K == "uninitializedThis" {
-			m.fail("ReferenceError", beforeSuper)
-		}
-		if v.K == "tdz" {
-			m.fail("ReferenceError", "uninitialized binding "+ins.name)
-		}
-		if o == nil && ins.op != "lookup" {
-			m.fail("ReferenceError", "Unknown identifier '"+ins.name+"'.")
-		}
-		if ins.op == "store" {
-			if o == m.Heap[1] || o.Const[ins.name] {
-				m.fail("TypeError", "Cannot assign to constant '"+ins.name+"'.")
-			}
-			o.Props[ins.name] = t.top()
-		} else {
+		m.Instructions++
+		f := t.frame()
+		ins := m.instructionAt(f.PC)
+		f.PC++
+		switch ins.op {
+		case opLiteral:
+			t.push(ins.literal)
+		case opDup:
+			t.push(t.top())
+		case opPair:
+			t.Stack = append(t.Stack, t.Stack[len(t.Stack)-2:]...)
+		case opDrop:
+			t.pop()
+		case opSave:
+			t.Saved = t.top()
+		case opRestore:
+			t.pop()
+			t.push(t.Saved)
+		case opGeneratorStart:
+			v := m.alloc("generator")
+			saved := *f
+			saved.Base = 0
+			t.Frames = t.Frames[:len(t.Frames)-1]
+			child := &task{Frames: []frame{saved}, Generator: v.R}
+			m.Heap[v.R].PC = f.Function
+			m.Heap[v.R].Generator = &generator{Task: child, Async: strings.HasPrefix(ins.name, "async")}
 			t.push(v)
-		}
-	case "append", "extend":
-		v := t.pop()
-		dest := m.Heap[t.top().R]
-		if ins.op == "append" {
-			m.charge(64)
-			dest.Items = append(dest.Items, v)
-		} else {
-			if v.K != "array" {
-				m.fail("TypeError", "value is not iterable")
+		case opLocal:
+			f.Recycle = false
+			f.Env = m.scope(f.Env)
+			f.Local = f.Env
+		case opDeclare:
+			o := m.Heap[f.Local]
+			if !o.hasBinding(ins.name) {
+				o.bind(ins.name, value{})
 			}
-			items := m.Heap[v.R].Items
-			m.charge(len(items) * 64)
-			dest.Items = append(dest.Items, items...)
-		}
-	case "merge":
-		v, dest := t.pop(), t.pop()
-		m.boundarySource(v, "Object spread")
-		for _, k := range m.enumerableKeys(v) {
-			m.set(dest, k, m.boundaryRead(v, k))
-		}
-		for _, k := range m.Heap[v.R].Keys {
-			if metadataSymbolKey(k) && !m.Heap[v.R].Hidden[k] {
+		case opFn:
+			x := t.pop()
+			if ins.binding != "iteration" && x.K == "closure" && m.Heap[x.R].Name == "" {
+				m.Heap[x.R].Name = ins.name
+			}
+			m.Heap[f.Env].bind(ins.name, x)
+		case opScope:
+			f.Env = m.scope(f.Env)
+		case opLeave:
+			f.Env = m.Heap[f.Env].Parent
+		case opClone:
+			f.Env = m.cloneScope(m.Heap[f.Env])
+		case opLet, opConst, opVar:
+			id := f.Env
+			if ins.op == opVar {
+				id = f.Local
+			}
+			o := m.Heap[id]
+			if o.hasBinding(ins.name) && (ins.op != opVar || o.Const[ins.name]) {
+				raise("duplicate binding " + ins.name)
+			}
+			if ins.op == opConst {
+				if o.Const == nil {
+					o.Const = map[string]bool{}
+				}
+				o.Const[ins.name] = true
+			}
+			m.charge(96)
+			x := t.pop()
+			if ins.binding != "iteration" && x.K == "closure" && m.Heap[x.R].Name == "" {
+				m.Heap[x.R].Name = ins.name
+			}
+			o.bind(ins.name, x)
+		case opLoad, opLookup, opStore:
+			o, v, slot := m.resolve(f.Env, ins.name)
+			if v.K == "uninitializedThis" {
+				m.fail("ReferenceError", beforeSuper)
+			}
+			if v.K == "tdz" {
+				m.fail("ReferenceError", "uninitialized binding "+ins.name)
+			}
+			if o == nil && ins.op != opLookup {
+				m.fail("ReferenceError", "Unknown identifier '"+ins.name+"'.")
+			}
+			if ins.op == opStore {
+				if o == m.Heap[1] || o.Const[ins.name] {
+					m.fail("TypeError", "Cannot assign to constant '"+ins.name+"'.")
+				}
+				if slot >= 0 {
+					o.Items[slot] = t.top()
+				} else {
+					o.Props[ins.name] = t.top()
+				}
+			} else {
+				t.push(v)
+			}
+		case opAppend, opExtend:
+			v := t.pop()
+			dest := m.Heap[t.top().R]
+			if ins.op == opAppend {
+				m.charge(64)
+				dest.Items = append(dest.Items, v)
+			} else {
+				if v.K != "array" {
+					m.fail("TypeError", "value is not iterable")
+				}
+				items := m.Heap[v.R].Items
+				m.charge(len(items) * 64)
+				dest.Items = append(dest.Items, items...)
+			}
+		case opMerge:
+			v, dest := t.pop(), t.pop()
+			m.boundarySource(v, "Object spread")
+			for _, k := range m.enumerableKeys(v) {
 				m.set(dest, k, m.boundaryRead(v, k))
 			}
-		}
-	case "objectRest":
-		src := t.pop()
-		dest := m.alloc("object")
-		for _, k := range m.enumerableKeys(src) {
-			if !slices.Contains(ins.params, k) {
-				m.set(dest, k, m.boundaryRead(src, k))
-			}
-		}
-		for _, k := range m.Heap[src.R].Keys {
-			if metadataSymbolKey(k) && !m.Heap[src.R].Hidden[k] && !slices.Contains(ins.params, k) {
-				m.set(dest, k, m.boundaryRead(src, k))
-			}
-		}
-		t.push(dest)
-	case "rest":
-		v := t.pop()
-		items := m.Heap[v.R].Items
-		t.push(m.array(items[min(ins.arg, len(items)):]))
-	case "spreadCall":
-		args := m.Heap[t.pop().R].Items
-		m.charge(len(args) * 64)
-		t.Stack = append(t.Stack, args...)
-		if ins.name == "new" {
-			m.construct(t, len(args))
-		} else {
-			m.call(t, len(args))
-		}
-	case "unpair":
-		v := t.pop()
-		t.pop()
-		t.pop()
-		t.push(v)
-	case "rotate":
-		k, v, x := t.pop(), t.pop(), t.pop()
-		t.push(v)
-		t.push(k)
-		t.push(x)
-	case "template":
-		if m.Templates == nil {
-			m.Templates = map[int]value{}
-		}
-		site, ok := m.Templates[f.PC]
-		if !ok {
-			var raw, cooked []value
-			for i := 0; i < len(ins.params); i += 2 {
-				raw = append(raw, str(ins.params[i]))
-				s := ins.params[i+1]
-				var v value
-				if s != "" {
-					v = str(s[1:])
+			for _, k := range m.Heap[v.R].Keys {
+				if metadataSymbolKey(k) && !m.Heap[v.R].Hidden[k] {
+					m.set(dest, k, m.boundaryRead(v, k))
 				}
-				cooked = append(cooked, v)
 			}
-			site = m.array(cooked)
-			o := m.Heap[site.R]
-			o.hidden("raw", m.array(raw))
-			o.Const = map[string]bool{"raw": true}
-			m.Templates[f.PC] = site
-		}
-		t.push(site)
-	case "unsupported":
-		m.fail("SyntaxError", ins.name)
-	case "class":
-		base := t.pop()
-		c := m.newClass(ins.name, base)
-		m.Heap[c.R].PC = f.PC - 1
-		t.push(c)
-	case "constructor":
-		fn := t.pop()
-		m.classConstructor(t.top(), fn)
-	case "methodDef":
-		fn, k := t.pop(), t.pop()
-		m.methodDef(t.top(), m.propertyKey(k), fn, ins)
-	case "accessor":
-		fn, k, v := t.pop(), t.pop(), t.pop()
-		m.accessor(v, k.text(), fn, ins.name, false)
-	case "field", "define":
-		x, k, v := t.pop(), t.pop().text(), t.pop()
-		if m.Heap[v.R].NonExtensible {
-			m.fail("TypeError", "Cannot define property "+k+".")
-		}
-		if ins.binding != "iteration" && x.K == "closure" && m.Heap[x.R].Name == "" {
-			fn := m.Heap[x.R]
-			fn.Home = v
-			fn.Name = k
-		}
-		m.set(v, k, x)
-		if ins.op == "define" {
+		case opObjectRest:
+			src := t.pop()
+			dest := m.alloc("object")
+			for _, k := range m.enumerableKeys(src) {
+				if !slices.Contains(ins.params, k) {
+					m.set(dest, k, m.boundaryRead(src, k))
+				}
+			}
+			for _, k := range m.Heap[src.R].Keys {
+				if metadataSymbolKey(k) && !m.Heap[src.R].Hidden[k] && !slices.Contains(ins.params, k) {
+					m.set(dest, k, m.boundaryRead(src, k))
+				}
+			}
+			t.push(dest)
+		case opRest:
+			v := t.pop()
+			items := m.Heap[v.R].Items
+			t.push(m.array(items[min(ins.arg, len(items)):]))
+		case opSpreadCall:
+			args := m.Heap[t.pop().R].Items
+			m.charge(len(args) * 64)
+			t.Stack = append(t.Stack, args...)
+			if ins.name == "new" {
+				m.construct(t, len(args))
+			} else {
+				m.call(t, len(args))
+			}
+		case opUnpair:
+			v := t.pop()
+			t.pop()
+			t.pop()
+			t.push(v)
+		case opRotate:
+			k, v, x := t.pop(), t.pop(), t.pop()
+			t.push(v)
+			t.push(k)
 			t.push(x)
-		}
-	case "deleteSuper":
-		m.fail("ReferenceError", "Cannot delete a super property.")
-	case "object":
-		t.push(m.alloc("object"))
-	case "array":
-		i := len(t.Stack) - ins.arg
-		arr := m.array(t.Stack[i:])
-		t.Stack = t.Stack[:i]
-		t.push(arr)
-	case "get", "method":
-		k, v := t.pop(), t.pop()
-		m.readProperty(t, v, m.memberKey(v, k), ins.op == "method")
-	case "set":
-		x, k, v := t.pop(), t.pop(), t.pop()
-		m.writeProperty(t, v, m.propertyKey(k), x)
-	case "optional", "optionalMethod":
-		if t.top().nullish() {
-			if ins.op == "optionalMethod" {
-				t.pop()
+		case opTemplate:
+			if m.Templates == nil {
+				m.Templates = map[int]value{}
 			}
-			t.pop()
+			site, ok := m.Templates[f.PC]
+			if !ok {
+				var raw, cooked []value
+				for i := 0; i < len(ins.params); i += 2 {
+					raw = append(raw, str(ins.params[i]))
+					s := ins.params[i+1]
+					var v value
+					if s != "" {
+						v = str(s[1:])
+					}
+					cooked = append(cooked, v)
+				}
+				site = m.array(cooked)
+				o := m.Heap[site.R]
+				o.hidden("raw", m.array(raw))
+				o.Const = map[string]bool{"raw": true}
+				m.Templates[f.PC] = site
+			}
+			t.push(site)
+		case opUnsupported:
+			m.fail("SyntaxError", ins.name)
+		case opClass:
+			base := t.pop()
+			c := m.newClass(ins.name, base)
+			m.Heap[c.R].PC = f.PC - 1
+			t.push(c)
+		case opConstructor:
+			fn := t.pop()
+			m.classConstructor(t.top(), fn)
+		case opMethodDef:
+			fn, k := t.pop(), t.pop()
+			m.methodDef(t.top(), m.propertyKey(k), fn, *ins)
+		case opAccessor:
+			fn, k, v := t.pop(), t.pop(), t.pop()
+			m.accessor(v, k.text(), fn, ins.name, false)
+		case opField, opDefine:
+			x, k, v := t.pop(), t.pop().text(), t.pop()
+			if m.Heap[v.R].NonExtensible {
+				m.fail("TypeError", "Cannot define property "+k+".")
+			}
+			if ins.binding != "iteration" && x.K == "closure" && m.Heap[x.R].Name == "" {
+				fn := m.Heap[x.R]
+				fn.Home = v.R
+				fn.Name = k
+			}
+			m.set(v, k, x)
+			if ins.op == opDefine {
+				t.push(x)
+			}
+		case opDeleteSuper:
+			m.fail("ReferenceError", "Cannot delete a super property.")
+		case opObject:
+			v := m.alloc("object")
+			m.Heap[v.R].Keys = m.reserveKeys(ins.arg)
+			t.push(v)
+		case opArray:
+			i := len(t.Stack) - ins.arg
+			arr := m.array(t.Stack[i:])
+			t.Stack = t.Stack[:i]
+			t.push(arr)
+		case opGet, opMethod:
+			k, v := t.pop(), t.pop()
+			m.readProperty(t, v, m.memberKey(v, k), ins.op == opMethod)
+		case opSet:
+			x, k, v := t.pop(), t.pop(), t.pop()
+			m.writeProperty(t, v, m.propertyKey(k), x)
+		case opOptional, opOptionalMethod:
+			if t.top().nullish() {
+				if ins.op == opOptionalMethod {
+					t.pop()
+				}
+				t.pop()
+				t.push(value{})
+				f.PC = ins.arg
+			}
+		case opReceiver:
+			v := t.pop()
 			t.push(value{})
-			f.PC = ins.arg
-		}
-	case "receiver":
-		v := t.pop()
-		t.push(value{})
-		t.push(v)
-	case "memberKey":
-		k := t.pop()
-		t.push(str(m.memberKey(t.top(), k)))
-	case "destructure":
-		m.boundarySource(t.top(), "Object destructuring")
-	case "stringify":
-		t.push(str(m.stringify(t.pop())))
-	case "key":
-		t.push(str(m.propertyKey(t.pop())))
-	case "optionalDelete":
-		if t.top().nullish() {
-			t.pop()
+			t.push(v)
+		case opMemberKey:
+			k := t.pop()
+			t.push(str(m.memberKey(t.top(), k)))
+		case opDestructure:
+			m.boundarySource(t.top(), "Object destructuring")
+		case opStringify:
+			t.push(str(m.stringify(t.pop())))
+		case opKey:
+			t.push(str(m.propertyKey(t.pop())))
+		case opOptionalDelete:
+			if t.top().nullish() {
+				t.pop()
+				t.push(boolean(true))
+				f.PC = ins.arg
+			}
+		case opDeleteName:
+			m.fail("TypeError", "Only data fields may be deleted.")
+		case opDelete:
+			k, v := t.pop(), t.pop()
+			m.deleteProperty(v, m.memberKey(v, k))
 			t.push(boolean(true))
-			f.PC = ins.arg
-		}
-	case "deleteName":
-		m.fail("TypeError", "Only data fields may be deleted.")
-	case "delete":
-		k, v := t.pop(), t.pop()
-		m.deleteProperty(v, m.memberKey(v, k))
-		t.push(boolean(true))
-	case "inc":
-		v := t.pop()
-		if m.opaque(v) {
-			m.invalid("'" + strings.Repeat(string(rune(ins.arg)), 2) + "' requires a data value.")
-		}
-		v = m.numericPrimitive(v)
-		one := num(1)
-		if v.K == "bigint" {
-			one = value{K: "bigint", S: "1"}
-		} else {
-			v = num(v.number())
-		}
-		t.push(m.binary(string(rune(ins.arg)), v, one))
-	case "unary":
-		v := t.pop()
-		if ins.name == "+" || ins.name == "-" || ins.name == "~" {
+		case opInc:
+			v := t.pop()
+			if v.K == "number" {
+				if ins.arg == '+' {
+					v.N++
+				} else {
+					v.N--
+				}
+				t.push(v)
+				break
+			}
 			if m.opaque(v) {
-				m.invalid("Unary operators require data values.")
+				m.invalid("'" + strings.Repeat(string(rune(ins.arg)), 2) + "' requires a data value.")
 			}
 			v = m.numericPrimitive(v)
-			if v.K == "symbol" {
-				m.fail("TypeError", "Cannot convert a symbol to a number.")
+			one := num(1)
+			if v.K == "bigint" {
+				one = value{K: "bigint", S: "1"}
+			} else {
+				v = num(v.number())
 			}
-		}
-		if v.K == "bigint" {
-			t.push(m.bigUnary(ins.name, v))
-		} else {
-			t.push(unary(ins.name, v))
-		}
-	case "binary":
-		b, a := t.pop(), t.pop()
-		t.push(m.binary(ins.name, a, b))
-	case "jump":
-		f.PC = ins.arg
-	case "false":
-		if !t.pop().truth() {
+			t.push(m.binary(string(rune(ins.arg)), v, one))
+		case opUnary:
+			v := t.pop()
+			if ins.name == "+" || ins.name == "-" || ins.name == "~" {
+				if m.opaque(v) {
+					m.invalid("Unary operators require data values.")
+				}
+				v = m.numericPrimitive(v)
+				if v.K == "symbol" {
+					m.fail("TypeError", "Cannot convert a symbol to a number.")
+				}
+			}
+			if v.K == "bigint" {
+				t.push(m.bigUnary(ins.name, v))
+			} else {
+				t.push(unary(ins.name, v))
+			}
+		case opBinary:
+			b, a := t.pop(), t.pop()
+			t.push(m.binary(ins.name, a, b))
+		case opJump:
 			f.PC = ins.arg
-		}
-	case "&&", "||", "??":
-		v := t.top()
-		if ins.op == "&&" && !v.truth() || ins.op == "||" && v.truth() || ins.op == "??" && !v.nullish() {
-			f.PC = ins.arg
-		} else {
-			t.pop()
-		}
-	case "closure":
-		v := m.alloc("closure")
-		fn := m.Heap[v.R]
-		fn.PC = f.PC - 1
-		fn.Name = ins.binding
-		fn.Parent = f.Env
-		if strings.Contains(ins.name, "generator") {
-			fn.put("prototype", m.alloc("object"))
-		}
-		t.push(v)
-	case "new":
-		m.construct(t, ins.arg)
-	case "call":
-		m.call(t, ins.arg)
-	case "return":
-		return m.transfer(t, completionRecord{Op: "return", Value: t.pop()})
-	case "yield":
-		if t.Generator == 0 {
-			m.fail("SyntaxError", "yield outside generator")
-		}
-		t.Delegating = ins.name == "relay"
-		return m.endGenerator(t, t.pop(), false, false)
-	case "await":
-		t.Resumed = true
-		if v := t.top(); v.K == "object" && m.ownerOf(v, "then") != nil {
-			then := m.boundaryRead(v, "then")
-			if unary("typeof", then).S == "function" {
-				d := m.builtin("Promise.withResolvers", value{}, nil)
-				m.boundaryCall(then, v, m.get(d, "resolve"), m.get(d, "reject"))
+			if ins.loop != nil && !single && len(m.Pending) == 0 && m.Instructions%128 != 0 {
+				ins.loop.run(m, t, f, min(128-m.Instructions%128, m.limits.MaxInstructions-m.Instructions))
+			}
+		case opFalse:
+			if !t.pop().truth() {
+				f.PC = ins.arg
+			}
+		case opAnd, opOr, opNullish:
+			v := t.top()
+			if ins.op == opAnd && !v.truth() || ins.op == opOr && v.truth() || ins.op == opNullish && !v.nullish() {
+				f.PC = ins.arg
+			} else {
 				t.pop()
-				t.push(m.get(d, "promise"))
 			}
+		case opClosure:
+			f.Recycle = false
+			v := m.alloc("closure")
+			fn := m.Heap[v.R]
+			fn.PC = f.PC - 1
+			fn.Name = ins.binding
+			fn.Parent = f.Env
+			if strings.Contains(ins.name, "generator") {
+				fn.put("prototype", m.alloc("object"))
+			}
+			t.push(v)
+		case opNew:
+			m.construct(t, ins.arg)
+		case opCall:
+			m.call(t, ins.arg)
+		case opReturn:
+			return m.transfer(t, completionRecord{Op: "return", Value: t.pop()})
+		case opYield:
+			if t.Generator == 0 {
+				m.fail("SyntaxError", "yield outside generator")
+			}
+			t.Delegating = ins.name == "relay"
+			return m.endGenerator(t, t.pop(), false, false)
+		case opAwait:
+			t.Resumed = true
+			if v := t.top(); v.K == "object" && m.ownerOf(v, "then") != nil {
+				then := m.boundaryRead(v, "then")
+				if unary("typeof", then).S == "function" {
+					d := m.builtin("Promise.withResolvers", value{}, nil)
+					m.boundaryCall(then, v, m.get(d, "resolve"), m.get(d, "reject"))
+					t.pop()
+					t.push(m.get(d, "promise"))
+				}
+			}
+			if t.top().K == "promise" {
+				t.Wait = t.pop().R
+			}
+			m.Tasks = append(m.Tasks[1:], t)
+		case opTry, opFinally:
+			f.Handlers = append(f.Handlers, handler{ins.arg, f.Env, len(t.Stack), len(f.Pending), ins.op == opFinally})
+		case opNormal:
+			f.Handlers = f.Handlers[:len(f.Handlers)-1]
+			f.Pending = append(f.Pending, completionRecord{})
+		case opCloseError:
+			v := t.pop()
+			if f.Pending[len(f.Pending)-1].Op != "throw" {
+				return m.handle(t, v)
+			}
+		case opComplete:
+			i := len(f.Pending) - 1
+			r := f.Pending[i]
+			f.Pending = f.Pending[:i]
+			if r.Op != "" {
+				return m.transfer(t, r)
+			}
+		case opBranch:
+			env := f.Env
+			for range ins.leave {
+				env = m.Heap[env].Parent
+			}
+			return m.transfer(t, completionRecord{Op: "jump", PC: ins.arg, Env: env, Keep: ins.keep})
+		case opEndtry:
+			f.Handlers = f.Handlers[:len(f.Handlers)-1]
+		case opThrow:
+			return m.handle(t, t.pop())
+		default:
+			return fmt.Errorf("unknown opcode %d", ins.op)
 		}
-		if t.top().K == "promise" {
-			t.Wait = t.pop().R
+		// Poll suspension every 128 instructions, or every instruction while
+		// a host completion may be ready. Calls can also switch the front task.
+		if single || m.Instructions%128 == 0 || len(m.Pending) != 0 || t.Wait != 0 || m.Tasks[0] != t {
+			return nil
 		}
-		m.Tasks = append(m.Tasks[1:], t)
-	case "try", "finally":
-		f.Handlers = append(f.Handlers, handler{ins.arg, f.Env, len(t.Stack), len(f.Pending), ins.op == "finally"})
-	case "normal":
-		f.Handlers = f.Handlers[:len(f.Handlers)-1]
-		f.Pending = append(f.Pending, completionRecord{})
-	case "closeError":
-		v := t.pop()
-		if f.Pending[len(f.Pending)-1].Op != "throw" {
-			return m.handle(t, v)
+		select {
+		case <-cancelled:
+			return nil
+		default:
 		}
-	case "complete":
-		i := len(f.Pending) - 1
-		r := f.Pending[i]
-		f.Pending = f.Pending[:i]
-		if r.Op != "" {
-			return m.transfer(t, r)
-		}
-	case "branch":
-		env := f.Env
-		for range ins.leave {
-			env = m.Heap[env].Parent
-		}
-		return m.transfer(t, completionRecord{Op: "jump", PC: ins.arg, Env: env, Keep: ins.keep})
-	case "endtry":
-		f.Handlers = f.Handlers[:len(f.Handlers)-1]
-	case "throw":
-		return m.handle(t, t.pop())
-	default:
-		return fmt.Errorf("unknown opcode %q", ins.op)
 	}
-	return nil
 }

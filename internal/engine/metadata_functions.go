@@ -64,7 +64,7 @@ func (m *machine) metadataGet(v value, k string) (value, bool) {
 				return num(0), true
 			}
 			n += len(o.Items)
-			v = o.Bound
+			v = o.Bound.Target
 		}
 		return num(max(0, m.get(v, "length").N-float64(n))), true
 	}
