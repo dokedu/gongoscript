@@ -413,7 +413,7 @@ func (m *machine) webBuiltin(name string, self value, args []value) (value, bool
 		return m.webClone(a, map[int]value{}, 0), true
 	case "crypto.randomUUID":
 		var id [16]byte
-		if m.Workflow != nil {
+		if m.Session != nil {
 			m.fail("TypeError", "Use an external request for cryptographic randomness in workflows.")
 		}
 		rand.Read(id[:])

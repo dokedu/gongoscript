@@ -45,7 +45,8 @@ func TestWorker(t *testing.T) {
 	t.Run("workflow", func(t *testing.T) {
 		w := c
 		w.Policy = worker.Policy{Externals: []string{"pause"}, ExternalNamespaces: []string{"tools"}}
-		o, err := w.StartWith(ctx, `const r=await Promise.all([tools.a.b(1),tools["a.b"](2)]); return await pause(r)`, g.WorkflowOptions{RunID: "demo", UnixMilli: 12})
+		w.Options = g.SessionOptions{RunID: "demo", UnixMilli: 12}
+		o, err := w.Eval(ctx, nil, `const r=await Promise.all([tools.a.b(1),tools["a.b"](2)]); return await pause(r)`)
 		if err != nil || o.Status != g.Suspended || len(o.Requests) != 2 {
 			t.Fatal(o.Error, err)
 		}
@@ -81,6 +82,21 @@ func TestWorker(t *testing.T) {
 		if err != nil || done.Status != g.Completed || done.Value != "ok" {
 			t.Fatal(done, err)
 		}
+		again, err := w.Eval(ctx, done.Snapshot, `const z=await tools.more(r); z+r[1]`)
+		if err != nil || again.Status != g.Suspended || again.Requests[0].ID != "demo:4" || again.Revision != 4 {
+			t.Fatal(again.Status, again.Error, err)
+		}
+		if _, err := w.Eval(ctx, again.Snapshot, "42"); !errors.Is(err, g.ErrSuspended) {
+			t.Fatal(err)
+		}
+		final, err := w.ResumeWith(ctx, again.Snapshot, []g.Resolution{{ID: again.Requests[0].ID, Value: 20}})
+		if err != nil || final.Value != float64(42) {
+			t.Fatal(final.Value, err)
+		}
+		last, err := w.Eval(ctx, final.Snapshot, "z")
+		if err != nil || last.Value != float64(20) {
+			t.Fatal(last.Value, err)
+		}
 		failed, err := w.ResumeWith(ctx, next.Snapshot, []g.Resolution{{ID: id, Error: &g.Failure{Message: "denied"}}})
 		if err != nil || failed.Status != g.Failed || failed.Error == nil {
 			t.Fatal(failed, err)
@@ -89,8 +105,8 @@ func TestWorker(t *testing.T) {
 	t.Run("strict input", func(t *testing.T) {
 		for _, input := range []string{
 			`{"op":"execute","source":"return 1","Limits":{"MaxInstructions":9999999}}`,
-			`{"op":"start","source":"await evil()","Externals":["evil"]}`,
-			`{"op":"start","op":"execute","source":""}`,
+			`{"op":"eval","source":"await evil()","Externals":["evil"]}`,
+			`{"op":"eval","op":"execute","source":""}`,
 			`{"op":"execute","source":""} {}`,
 			`{"op":"inspect","source":"return 1"}`,
 			`{"op":"execute","source":"return 1","preview":{}}`,

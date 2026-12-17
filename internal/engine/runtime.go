@@ -198,26 +198,21 @@ func (m *machine) complete(c completion) {
 
 // Run executes this program once. Successful suspension returns ErrSuspended.
 func (p *Program) Run(ctx context.Context) (Result, error) {
-	return p.run(ctx, nil, nil)
-}
-
-func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolution) (result Result, err error) {
 	if !p.started.CompareAndSwap(false, true) {
-		return result, ErrFinished
+		return Result{}, ErrFinished
 	}
 	defer close(p.finished)
-	defer trap(&err)
 	m := p.vm
+	p.vm = nil
+	defer m.arena.close()
+	return m.run(ctx, p.requests)
+}
 
-	defer func() {
-		p.vm = nil
-		m.dispatch = nil
-		result.Logs = m.Logs
-		if m.Session == nil {
-			m.state = nil
-			m.arena.close()
-		}
-	}()
+// A one-shot program accepts explicit suspend requests. A session instead
+// yields when its current cell is blocked on external promises.
+func (m *machine) run(ctx context.Context, suspend <-chan request) (result Result, err error) {
+	defer trap(&err)
+	defer func() { m.dispatch = nil; result.Logs = m.Logs }()
 	var cancel context.CancelFunc
 	if m.limits.Timeout > 0 {
 		ctx, cancel = context.WithTimeout(ctx, m.limits.Timeout)
@@ -225,10 +220,16 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 		ctx, cancel = context.WithCancel(ctx)
 	}
 	defer cancel()
-	ch := make(chan completion, 16)
+	var ch chan completion
+	if m.Session == nil {
+		ch = make(chan completion, 16)
+	}
+	// Run local hosts concurrently, but deliver session completions in call
+	// order before yielding to the application. No Go call enters a snapshot.
+	var local []<-chan completion
 	m.dispatch = func(c pending, h Host) {
 		if h.External {
-			if out == nil {
+			if m.Session == nil {
 				panic(ErrExternal)
 			}
 			return
@@ -238,26 +239,18 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 			panic(err)
 		}
 		callCtx := context.WithValue(ctx, key{}, m.callID(c.ID))
-		go invoke(callCtx, h, args, c.ID, ch)
-		// Local computations in a workflow complete in call order. Never
-		// serialize a live Go invocation or let scheduling decide event order.
-		if out != nil {
-			select {
-			case done := <-ch:
-				m.complete(done)
-			case <-ctx.Done():
-				panic(ctx.Err())
-			}
+		if m.Session != nil {
+			reply := make(chan completion, 1)
+			local = append(local, reply)
+			go invoke(callCtx, h, args, c.ID, reply)
+		} else {
+			go invoke(callCtx, h, args, c.ID, ch)
 		}
 	}
 	if err = ctx.Err(); err != nil {
 		return
 	}
-	if out != nil {
-		if err = m.applyResolutions(resolutions); err != nil {
-			return
-		}
-	} else {
+	if m.Session == nil {
 		for _, call := range m.Pending {
 			h := m.hosts[call.Name]
 			if call.Root != "" {
@@ -286,9 +279,9 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 			return
 		}
 		if m.ready() {
-			if m.Instructions%128 == 0 || len(m.Pending) != 0 {
+			if suspend != nil && (m.Instructions%128 == 0 || len(m.Pending) != 0) {
 				select {
-				case r := <-p.requests:
+				case r := <-suspend:
 					if m.suspend(r) {
 						return result, ErrSuspended
 					}
@@ -302,28 +295,29 @@ func (p *Program) run(ctx context.Context, out *Outcome, resolutions []Resolutio
 			if err = m.runBatch(cancelled, false); err != nil {
 				return
 			}
+		} else if len(local) != 0 {
+			select {
+			case c := <-local[0]:
+				local = local[1:]
+				m.complete(c)
+			case <-ctx.Done():
+				return result, ctx.Err()
+			}
 		} else {
+			if draining {
+				m.done = true
+				break
+			}
 			if len(m.Pending) == 0 {
-				if draining {
-					m.done = true
-					break
-				}
 				return result, &Failure{"ExecutionFailure", "unresolved promise cycle"}
 			}
-			if out != nil {
-				snap, e := m.snapshot()
-				if e != nil {
-					return result, e
-				}
-				out.Status = Suspended
-				out.Snapshot = snap.data
-				out.Requests, err = m.requests()
-				return result, err
+			if m.Session != nil {
+				return result, nil
 			}
 			select {
 			case <-ctx.Done():
 				return result, ctx.Err()
-			case r := <-p.requests:
+			case r := <-suspend:
 				if m.suspend(r) {
 					return result, ErrSuspended
 				}

@@ -72,7 +72,7 @@ func TestNamespaceCatalog(t *testing.T) {
 	if len(paused.Snapshot) > 16<<10 || lists != 3 || lookups != 2 {
 		t.Fatal(len(paused.Snapshot), lists, lookups)
 	}
-	done, err := g.New(g.WithNamespace("tools", ns), g.WithExternal("pause")).ResumeWith(t.Context(), paused.Snapshot, []g.Resolution{{ID: paused.Requests[0].ID}})
+	done, err := restoreCell(t, g.New(g.WithNamespace("tools", ns), g.WithExternal("pause")), paused.Snapshot).ResumeWith(t.Context(), []g.Resolution{{ID: paused.Requests[0].ID}})
 	if err != nil || done.Value != float64(7777) || lookups != 3 {
 		t.Fatal(done.Value, err, lookups)
 	}
@@ -91,19 +91,20 @@ func TestExternalNamespacePaths(t *testing.T) {
 		}
 	}
 	out.Requests[0].Path[0] = "changed"
-	info, err := rt.Inspect(out.Snapshot)
+	info, err := restoreCell(t, rt, out.Snapshot).Inspect()
 	if err != nil || info.Requests[0].Path[0] != "github" {
 		t.Fatal(info, err)
 	}
-	if _, err := g.New(g.WithExternal("tools")).Inspect(out.Snapshot); !errors.Is(err, g.ErrSnapshot) {
+	if _, err := g.New(g.WithExternal("tools")).RestoreSession(out.Snapshot); !errors.Is(err, g.ErrSnapshot) {
 		t.Fatal(err)
 	}
 	restored := g.New(g.WithExternalNamespace("tools"))
-	next, err := restored.ResumeWith(t.Context(), out.Snapshot, []g.Resolution{{ID: "demo:2", Value: 22}, {ID: "demo:1", Value: 11}})
+	session := restoreCell(t, restored, out.Snapshot)
+	next, err := session.ResumeWith(t.Context(), []g.Resolution{{ID: "demo:2", Value: 22}, {ID: "demo:1", Value: 11}})
 	if err != nil || next.Status != g.Suspended || len(next.Requests) != 1 || !slices.Equal(next.Requests[0].Path, info.Requests[0].Path) || fmt.Sprint(next.Requests[0].Args) != "[[11 22]]" {
 		t.Fatal(err, next.Error, next.Requests)
 	}
-	done, err := restored.ResumeWith(t.Context(), next.Snapshot, []g.Resolution{{ID: "demo:3", Value: "sent"}})
+	done, err := restoreCell(t, restored, saveCell(t, session)).ResumeWith(t.Context(), []g.Resolution{{ID: "demo:3", Value: "sent"}})
 	if err != nil || done.Value != "sent" {
 		t.Fatal(done.Value, err)
 	}
@@ -120,7 +121,7 @@ func TestExternalNamespaceFanout(t *testing.T) {
 		}
 		batch[size-1-i] = g.Resolution{ID: r.ID, Value: i}
 	}
-	done, err := rt.ResumeWith(t.Context(), out.Snapshot, batch)
+	done, err := restoreCell(t, rt, out.Snapshot).ResumeWith(t.Context(), batch)
 	if err != nil || done.Status != g.Completed {
 		t.Fatal(err, done.Error)
 	}
@@ -205,7 +206,7 @@ func TestNamespaceLimits(t *testing.T) {
 	// Reusing a large key should exhaust the allocation budget before building
 	// a huge dotted label or dispatching an external request.
 	heavy := g.New(g.WithExternalNamespace("tools"), g.WithLimits(g.Limits{MaxHeapBytes: 2 << 20}))
-	_, err = heavy.Start(t.Context(), `let path=tools;const k="x".repeat(8192);for(let i=0;i<1000;i++)path=path[k];return await path()`)
+	_, err = heavy.Session().Eval(t.Context(), `let path=tools;const k="x".repeat(8192);for(let i=0;i<1000;i++)path=path[k];return await path()`)
 	if !errors.Is(err, g.ErrHeapLimit) {
 		t.Fatal(err)
 	}
@@ -246,7 +247,7 @@ func TestNamespaceGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, src := range []string{`tools()`, `tools[Symbol.iterator]()`, `tools.x=1`, `Object.values(tools)`, `tools.a(tools.b)`} {
-		out, err := rt.Start(t.Context(), src)
+		out, err := rt.Session().Eval(t.Context(), src)
 		if err != nil || out.Status != g.Failed {
 			t.Fatal(src, out.Status, err)
 		}
@@ -255,7 +256,7 @@ func TestNamespaceGuards(t *testing.T) {
 		t.Fatal("accepted conflicting bindings")
 	}
 	limited := g.New(g.WithExternalNamespace("tools"), g.WithLimits(g.Limits{MaxHostCalls: 1}))
-	if _, err := limited.Start(t.Context(), `tools.a();tools.b()`); !errors.Is(err, g.ErrHostLimit) {
+	if _, err := limited.Session().Eval(t.Context(), `tools.a();tools.b()`); !errors.Is(err, g.ErrHostLimit) {
 		t.Fatal(err)
 	}
 	translated := g.New(g.WithExternalNamespace("tools"), g.WithAwaitHostPromises())

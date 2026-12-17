@@ -102,7 +102,11 @@ func repl(rt *g.Runtime, restore string, in io.Reader, out, stderr io.Writer) er
 			fmt.Fprintln(stderr, err)
 			continue
 		}
-		switch kind := session.LastType(); kind {
+		if result.Error != nil {
+			fmt.Fprintln(stderr, result.Error)
+			continue
+		}
+		switch kind := result.Type; kind {
 		case "undefined", "function":
 			fmt.Fprintln(out, kind)
 		default:

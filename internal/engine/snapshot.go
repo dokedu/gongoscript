@@ -40,15 +40,15 @@ func (m *machine) snapshot() (*Snapshot, error) {
 	return &Snapshot{buf.Bytes()}, nil
 }
 
-// A workflow snapshot stores only modified built-ins followed by the user
+// A session snapshot stores only modified built-ins followed by the user
 // heap. This keeps all reference indices stable, including closures. The
 // signature pins both the bootstrap code and ordered host registrations.
 func (m *machine) snapshotState() *state {
-	if m.Workflow == nil || m.image == nil {
+	if m.Session == nil || m.image == nil {
 		return m.state
 	}
-	s, w := *m.state, *m.Workflow
-	s.Workflow = &w
+	s, w := *m.state, *m.Session
+	s.Session = &w
 	w.Base = len(m.image.objects)
 	s.Heap = make([]*object, 0, len(m.Heap)-w.Base)
 	for i := range m.image.objects {
@@ -76,38 +76,33 @@ func sameBuiltin(a, b *object) bool {
 
 // Resume accepts trusted storage only. The checksum detects corruption, not forgery.
 func Resume(data []byte, limits Limits, hosts map[string]Host, options Options) (*Program, error) {
-	return restore(data, limits, hosts, options, nil)
-}
-
-func restore(data []byte, limits Limits, hosts map[string]Host, options Options, image Bootstrap) (*Program, error) {
 	limits = limits.defaults()
-	s, err := decodeSnapshot(data, limits, hosts, options, image != nil)
+	s, err := decodeSnapshot(data, limits, hosts, options, false)
 	if err != nil {
 		return nil, err
-	}
-	if s.Session != nil {
-		return nil, ErrSnapshot
 	}
 	code, err := compile(s.Source)
 	if err != nil {
 		return nil, ErrSnapshot
 	}
-	m := &machine{state: s, code: code, limits: limits, hosts: hosts}
-	if w := s.Workflow; w != nil && w.Base > 0 {
-		if image == nil || image() == nil || len(image().objects) != w.Base || len(s.Heap) < len(w.Changed) {
-			return nil, ErrSnapshot
+	return wrap(&machine{state: s, code: code, limits: limits, hosts: hosts}), nil
+}
+
+func (m *machine) restoreImage(image Bootstrap) error {
+	s := m.state
+	if w := s.Session; w.Base > 0 {
+		if image == nil || len(s.Heap) < len(w.Changed) {
+			return ErrSnapshot
 		}
 		// Recreate private built-ins, then overlay the saved objects by index.
 		// Never write into the shared bootstrap image.
-		m.state = &state{Options: options}
-		if err = m.bootstrap(image); err != nil || len(m.Heap) != w.Base {
-			m.arena.close()
-			return nil, ErrSnapshot
+		m.state = &state{Options: s.Options}
+		if err := m.bootstrap(image); err != nil || m.image == nil || len(m.Heap) != w.Base {
+			return ErrSnapshot
 		}
 		for i, index := range w.Changed {
 			if index < 0 || index >= w.Base {
-				m.arena.close()
-				return nil, ErrSnapshot
+				return ErrSnapshot
 			}
 			m.Heap[index] = s.Heap[i]
 		}
@@ -115,10 +110,10 @@ func restore(data []byte, limits Limits, hosts map[string]Host, options Options,
 		w.Base, w.Changed = 0, nil
 		m.state = s
 	}
-	return wrap(m), nil
+	return nil
 }
 
-func decodeSnapshot(data []byte, limits Limits, hosts map[string]Host, options Options, durable bool) (*state, error) {
+func decodeSnapshot(data []byte, limits Limits, hosts map[string]Host, options Options, session bool) (*state, error) {
 	if len(data) < 64 || !bytes.Equal(data[:32], signature(hosts)) {
 		return nil, ErrSnapshot
 	}
@@ -131,7 +126,7 @@ func decodeSnapshot(data []byte, limits Limits, hosts map[string]Host, options O
 	if err := gob.NewDecoder(bytes.NewReader(body[32:])).Decode(s); err != nil {
 		return nil, ErrSnapshot
 	}
-	if (s.Workflow != nil) != durable || s.Options != options || s.Allocated > limits.MaxHeapBytes || s.Instructions > limits.MaxInstructions || s.Calls > limits.MaxHostCalls {
+	if (s.Session != nil) != session || s.Options != options || s.Allocated > limits.MaxHeapBytes || s.Instructions > limits.MaxInstructions || s.Calls > limits.MaxHostCalls {
 		return nil, ErrSnapshot
 	}
 	for _, t := range s.Tasks {

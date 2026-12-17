@@ -30,7 +30,7 @@ func TestWorkflowEffectBoundary(t *testing.T) {
 	run, err := rt.Record(ctx, `const approve=tools.invoice.approve
  if(!await approve(42)) return "declined"
  try {await tools["invoice.approve"](42)} catch(e){return e.message}`,
-		g.WorkflowOptions{RunID: "original"})
+		g.SessionOptions{RunID: "original"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestWorkflowEffectBoundary(t *testing.T) {
 		if out.Status != g.Suspended || len(out.Requests) != 1 {
 			t.Fatal(out.Status, out.Error)
 		}
-		view, err := rt.InspectWith(out.Snapshot, g.InspectionOptions{})
+		view, err := restoreCell(t, rt, run.Save()).InspectWith(g.InspectionOptions{})
 		if err != nil || len(view.Requests) != 1 || view.Requests[0].ArgsJSON != "" || view.Requests[0].ID != out.Requests[0].ID {
 			t.Fatal(view, err)
 		}

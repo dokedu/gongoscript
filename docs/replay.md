@@ -10,7 +10,7 @@ rt := g.New(g.WithExternal("approve"), g.WithExternal("send"))
 run, err := rt.Record(ctx, `
     if (!await approve(42)) return "denied"
     return await send(42, Date.now())
-`, g.WorkflowOptions{RunID: "invoice-42", UnixMilli: 100, Seed: 7})
+`, g.SessionOptions{RunID: "invoice-42", UnixMilli: 100, Seed: 7})
 if err != nil { return err }
 
 // Supply a recorded approval. The next request describes send(42, 200).
@@ -45,6 +45,8 @@ same or a later logical time in milliseconds. Batch order matters for
 failure commits a `Failed` outcome. A Go error leaves the recorder at the
 previous revision.
 
+Use `run.Eval(ctx, source)` after a cell completes or fails to record more
+cells in the same session. `run.Save()` returns a copy of the current checkpoint.
 Use one goroutine at a time per recorder. `History()` and `Outcome()` return
 detached copies. Save the history after each successful transition, before
 dispatching new effects. The application owns durable storage, authorization
@@ -65,16 +67,16 @@ dispatch a request. Supply simulated results when exploring a branch.
 
 `Replay` starts from source and applies each batch at its recorded time.
 It compares status, run ID, revision, value, failure, logs, pending requests
-and cancellations. Snapshots are rebuilt and checked with `Inspect`; their
-bytes are omitted from history. A mismatch returns `ErrDiverged` with the
+and cancellations. Each revision records either a cell source or a resolution
+batch. Snapshot bytes are omitted from history. A mismatch returns `ErrDiverged` with the
 revision. Use `errors.Is` to check it. `ErrReplay` indicates an invalid
 configuration or history. Verification cannot detect edits that produce
 identical observations or authenticate a history.
 
-`Branch` replays only the prefix through a suspended revision, starting at
+`Branch` replays only the prefix through an idle or suspended revision, starting at
 revision 1. Supply a globally fresh ID; the runtime checks it differs from
 the parent. The fork gets its own history and request IDs, including for
 pending effects. Strings inside tool arguments and results keep their
-original values. Use the fork's request IDs when continuing it. Replay cost
+original values. Use the fork's request IDs when resuming it, or `Eval` for a new cell if idle. Replay cost
 grows with the prefix length. For direct recovery from a trusted snapshot,
-use `Runtime.ResumeAt` instead.
+call `Runtime.RestoreSession`, then `Eval` or `ResumeAt` as appropriate.

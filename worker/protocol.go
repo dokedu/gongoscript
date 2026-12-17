@@ -51,11 +51,18 @@ func (p Policy) runtime() (*g.Runtime, error) {
 	return g.New(opts...), nil
 }
 
+// Step carries the session state after a successful worker transition,
+// including completed and failed cells. The worker keeps no state.
+type Step struct {
+	g.Outcome
+	Snapshot []byte
+}
+
 type request struct {
 	Preview   *g.InspectionOptions `json:"preview,omitzero"`
 	Op        string               `json:"op"`
 	Source    *string              `json:"source,omitzero"`
-	Options   *g.WorkflowOptions   `json:"options,omitzero"`
+	Options   *g.SessionOptions    `json:"options,omitzero"`
 	Snapshot  []byte               `json:"snapshot,omitzero"`
 	Batch     []g.Resolution       `json:"batch,omitzero"`
 	UnixMilli *int64               `json:"unixMilli,omitzero"`
@@ -64,7 +71,7 @@ type request struct {
 type response struct {
 	Inspection *g.Inspection `json:"inspection,omitzero"`
 	Result     *g.Result     `json:"result,omitzero"`
-	Outcome    *g.Outcome    `json:"outcome,omitzero"`
+	Outcome    *Step         `json:"outcome,omitzero"`
 	State      *g.StateInfo  `json:"state,omitzero"`
 	Error      *remoteError  `json:"error,omitzero"`
 }
@@ -81,7 +88,7 @@ var causes = map[string]error{
 	"instructions": g.ErrInstructionLimit, "heap": g.ErrHeapLimit,
 	"depth": g.ErrDepthLimit, "hosts": g.ErrHostLimit,
 	"snapshot": g.ErrSnapshot, "resolution": g.ErrResolution, "clock": g.ErrClock,
-	"external": g.ErrExternal, "suspended": g.ErrSuspended, "unsafe": g.ErrUnsafeSuspend,
+	"idle": g.ErrNotSuspended, "external": g.ErrExternal, "suspended": g.ErrSuspended,
 }
 
 func failure(err error) response {
@@ -109,49 +116,75 @@ func (e *remoteError) Unwrap() error {
 }
 
 func (q request) run(ctx context.Context, r *g.Runtime) response {
-	var out response
-	var err error
 	if q.Preview != nil && q.Op != "inspect" {
 		return failure(ErrProtocol)
 	}
-	switch {
-	case q.Op == "execute" && q.Source != nil && q.Snapshot == nil && q.Options == nil && q.Batch == nil && q.UnixMilli == nil:
-		var result g.Result
-		result, err = r.Execute(ctx, *q.Source)
-		out.Result = &result
-	case q.Op == "start" && q.Source != nil && q.Snapshot == nil && q.Batch == nil && q.UnixMilli == nil:
-		var opts g.WorkflowOptions
-		if q.Options != nil {
-			opts = *q.Options
-		}
-		var o g.Outcome
-		o, err = r.StartWith(ctx, *q.Source, opts)
-		out.Outcome = &o
-	case q.Op == "resume" && q.Source == nil && q.Options == nil && q.Snapshot != nil:
-		var o g.Outcome
-		if q.UnixMilli != nil {
-			o, err = r.ResumeAt(ctx, q.Snapshot, *q.UnixMilli, q.Batch)
-		} else {
-			o, err = r.ResumeWith(ctx, q.Snapshot, q.Batch)
-		}
-		out.Outcome = &o
-	case q.Op == "inspect" && q.Source == nil && q.Snapshot != nil && q.Options == nil && q.Batch == nil && q.UnixMilli == nil:
-		if q.Preview != nil {
-			var inspection g.Inspection
-			inspection, err = r.InspectWith(q.Snapshot, *q.Preview)
-			out.Inspection = &inspection
-			break
-		}
-		var info g.StateInfo
-		info, err = r.Inspect(q.Snapshot)
-		out.State = &info
-	default:
+	if q.Options != nil && (q.Op != "eval" || q.Snapshot != nil) {
 		return failure(ErrProtocol)
+	}
+	if q.Op != "resume" && (q.Batch != nil || q.UnixMilli != nil) {
+		return failure(ErrProtocol)
+	}
+	if q.Op == "execute" {
+		if q.Source == nil || q.Snapshot != nil {
+			return failure(ErrProtocol)
+		}
+		result, err := r.Execute(ctx, *q.Source)
+		if err != nil {
+			return failure(err)
+		}
+		return response{Result: &result}
+	}
+	if q.Op != "eval" && q.Op != "resume" && q.Op != "inspect" {
+		return failure(ErrProtocol)
+	}
+	if (q.Op == "eval") != (q.Source != nil) || q.Op != "eval" && q.Snapshot == nil {
+		return failure(ErrProtocol)
+	}
+	var session *g.Session
+	var err error
+	if q.Snapshot != nil {
+		session, err = r.RestoreSession(q.Snapshot)
+		if err != nil {
+			return failure(err)
+		}
+	} else if q.Options != nil {
+		session = r.SessionWith(*q.Options)
+	} else {
+		session = r.Session()
+	}
+	var out g.Outcome
+	switch q.Op {
+	case "eval":
+		out, err = session.Eval(ctx, *q.Source)
+	case "resume":
+		if q.UnixMilli != nil {
+			out, err = session.ResumeAt(ctx, *q.UnixMilli, q.Batch)
+		} else {
+			out, err = session.ResumeWith(ctx, q.Batch)
+		}
+	case "inspect":
+		if q.Preview != nil {
+			view, e := session.InspectWith(*q.Preview)
+			if e != nil {
+				return failure(e)
+			}
+			return response{Inspection: &view}
+		}
+		info, e := session.Inspect()
+		if e != nil {
+			return failure(e)
+		}
+		return response{State: &info}
 	}
 	if err != nil {
 		return failure(err)
 	}
-	return out
+	data, err := session.Save()
+	if err != nil {
+		return failure(err)
+	}
+	return response{Outcome: &Step{Outcome: out, Snapshot: data}}
 }
 
 type frame struct {

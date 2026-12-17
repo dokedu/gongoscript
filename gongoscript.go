@@ -128,11 +128,16 @@ func (r *Runtime) Resume(data []byte) (*Program, error) {
 
 // Session creates an isolated, sequential JavaScript session.
 func (r *Runtime) Session() *Session {
-	return engine.NewSession(r.limits, r.hosts, r.options, r.bootstrap)
+	return r.SessionWith(SessionOptions{})
+}
+
+// SessionWith sets the identity, logical clock and random seed for all cells.
+func (r *Runtime) SessionWith(opts SessionOptions) *Session {
+	return engine.NewSession(r.limits, r.hosts, r.options, r.bootstrap, opts)
 }
 
 // RestoreSession loads trusted bytes produced by Session.Save with the same
 // build, runtime options and host registrations.
 func (r *Runtime) RestoreSession(data []byte) (*Session, error) {
-	return engine.RestoreSession(data, r.limits, r.hosts, r.options)
+	return engine.RestoreSession(data, r.limits, r.hosts, r.options, r.bootstrap)
 }

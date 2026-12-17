@@ -305,7 +305,7 @@ func (m *machine) typedBuiltin(name string, self value, args []value) (value, bo
 		if len(data) > 65536 {
 			m.fail("RangeError", "The requested length exceeds 65,536 bytes.")
 		}
-		if m.Workflow != nil {
+		if m.Session != nil {
 			m.fail("TypeError", "Use an external request for cryptographic randomness in workflows.")
 		}
 		rand.Read(data)

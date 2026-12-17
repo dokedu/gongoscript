@@ -1,11 +1,12 @@
-# Inspect a suspended workflow
+# Inspect a session
 
-Use `Runtime.InspectWith` to see where a workflow is waiting. Pass a trusted
-`Outcome.Snapshot` from a suspended run with the same build, options and host
-bindings. Completed and failed outcomes have no workflow snapshot to inspect.
+Use `s.Inspect()` for status, bindings and complete pending requests, or
+`s.InspectWith` for a bounded view of stacks and values. Inspect a live
+session between transitions or use `rt.RestoreSession(data)` first.
+An idle session has no waiting stack.
 
 ```go
-info, err := rt.InspectWith(out.Snapshot, gongoscript.InspectionOptions{
+info, err := s.InspectWith(gongoscript.InspectionOptions{
     MaxTasks: 8,
     MaxFrames: 16,
 })
@@ -32,10 +33,10 @@ A local can contain the same data as a request argument.
   `Promise` or another task's `Promise`. Zero means none. IDs are local to
   the snapshot. Multiple tasks can wait on the same promise.
 - `Location` is the first available user location. Frame positions use the
-  last instruction's source span, usually the `await` expression. Lines and
+  last instruction's source span, usually the `await` expression. Cell numbers, lines and
   UTF-16 columns start at 1. Zero means unavailable. Internal library frames
   are skipped, so some stacks can be empty.
-- `Instructions`, `Allocated` and `Calls` are cumulative VM counters.
+- `Instructions` and `Calls` cover the current or most recent cell.
   `Allocated` counts charged bytes, not live Go memory. `Limits` contains
   the inspecting runtime's effective limits.
 - `Locals` lists bindings from inner scopes outward, keeping the nearest
@@ -46,7 +47,7 @@ A local can contain the same data as a request argument.
   promise results and internal collection storage aren't expanded.
 - `ArgsJSON` is a display prefix of the stored argument JSON. It can stop
   inside a token. IDs and names can also be clipped. Use `Outcome.Requests`
-  or `Runtime.Inspect` for complete requests when resolving calls.
+  or `Session.Inspect` for complete requests when resolving calls.
 
 ## Bounds
 
@@ -67,7 +68,7 @@ The inspector visits at most 64 lexical scopes per frame. `Truncated` on
 the report signals that a bound cut off data. `TaskCount` and `RequestCount`
 include omitted entries.
 
-Inspection restores a private VM, including modified built-ins. It reads
+Inspection reads
 stored values directly without advancing the workflow, invoking getters
 or calling hosts. Preview bounds apply after the engine decodes the whole
 snapshot and recompiles its source. They don't cap restore time or memory.

@@ -14,7 +14,7 @@ import (
 
 func recordReplay(t *testing.T, rt *g.Runtime, src string) *g.Recorder {
 	t.Helper()
-	rec, err := rt.Record(t.Context(), src, g.WorkflowOptions{RunID: "test:run", Seed: math.MaxUint64, UnixMilli: 100})
+	rec, err := rt.Record(t.Context(), src, g.SessionOptions{RunID: "test:run", Seed: math.MaxUint64, UnixMilli: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestReplayOrderedRoundTrip(t *testing.T) {
 	}
 	value := map[string]any{"items": []int{42}}
 	batch := []g.Resolution{{ID: first.Requests[1].ID, Value: value}, {ID: first.Requests[0].ID, Value: false}}
-	first.Snapshot[0] ^= 1
+	rec.Save()[0] ^= 1
 	first.Requests[0].Path[0] = "changed"
 	done, err := rec.ResumeAt(t.Context(), 200, batch)
 	if err != nil || !reflect.DeepEqual(done.Value, []any{map[string]any{"items": []any{float64(42)}}, float64(200)}) {
@@ -50,7 +50,7 @@ func TestReplayOrderedRoundTrip(t *testing.T) {
 	if err = json.Unmarshal(data, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.Steps[0].Outcome.Snapshot != nil || saved.Options.Seed != math.MaxUint64 {
+	if saved.Options.Seed != math.MaxUint64 {
 		t.Fatal("invalid serialized history")
 	}
 	replayed, err := rt.Replay(t.Context(), saved)
@@ -84,7 +84,7 @@ func TestReplayBranch(t *testing.T) {
 	if err != nil || next.Status != g.Suspended {
 		t.Fatal(err, next.Error)
 	}
-	next.Snapshot[0] ^= 1
+	rec.Save()[0] ^= 1
 	done, err := rec.ResumeAt(ctx, 150, []g.Resolution{{ID: "test:run:2", Value: false}})
 	if err != nil || done.Value != "denied" {
 		t.Fatal(done.Value, err)
@@ -108,7 +108,15 @@ func TestReplayBranch(t *testing.T) {
 	if !reflect.DeepEqual(rec.History(), h) {
 		t.Fatal("parent history changed")
 	}
-	for _, n := range []uint64{0, 3, 4} {
+	idle, err := rt.Branch(ctx, h, 3, "idle-fork")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err := idle.Eval(ctx, "id")
+	if err != nil || extra.Value != "test:run:1" {
+		t.Fatal(extra, err)
+	}
+	for _, n := range []uint64{0, 4} {
 		if _, err := rt.Branch(ctx, h, n, "other"); !errors.Is(err, g.ErrReplay) {
 			t.Fatal(err)
 		}
@@ -121,7 +129,7 @@ func TestReplayBranch(t *testing.T) {
 func TestReplayErrors(t *testing.T) {
 	rt := g.New(g.WithExternal("ask"))
 	ctx := t.Context()
-	if _, err := rt.Record(ctx, "return 1", g.WorkflowOptions{}); !errors.Is(err, g.ErrReplay) {
+	if _, err := rt.Record(ctx, "return 1", g.SessionOptions{}); !errors.Is(err, g.ErrReplay) {
 		t.Fatal(err)
 	}
 	rec := recordReplay(t, rt, "return await ask()")
@@ -147,7 +155,7 @@ func TestReplayErrors(t *testing.T) {
 	if err != nil || replayed.Outcome().Error.Message != "no" {
 		t.Fatal(err)
 	}
-	if _, err := rec.ResumeAt(ctx, 102, nil); !errors.Is(err, g.ErrFinished) {
+	if _, err := rec.ResumeAt(ctx, 102, nil); !errors.Is(err, g.ErrNotSuspended) {
 		t.Fatal(err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
@@ -191,5 +199,34 @@ func TestReplayRejectsCallbacks(t *testing.T) {
 		if _, err := rt.Replay(t.Context(), h); !errors.Is(err, g.ErrReplay) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestReplayAcrossCells(t *testing.T) {
+	ctx := t.Context()
+	rt := g.New(g.WithExternal("ask"))
+	rec := recordReplay(t, rt, `const x=await ask(1)`)
+	if _, err := rec.ResumeAt(ctx, 110, []g.Resolution{{ID: "test:run:1", Value: 21}}); err != nil {
+		t.Fatal(err)
+	}
+	wait, err := rec.Eval(ctx, `const y=await ask(x); x+y`)
+	if err != nil || wait.Status != g.Suspended || wait.Requests[0].ID != "test:run:2" {
+		t.Fatal(wait, err)
+	}
+	fork, err := rt.Branch(ctx, rec.History(), 3, "fork")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := fork.ResumeAt(ctx, 120, []g.Resolution{{ID: "fork:2", Value: 21}})
+	if err != nil || done.Value != 42. {
+		t.Fatal(done, err)
+	}
+	replayed, err := rt.Replay(ctx, fork.History())
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := replayed.Eval(ctx, "x*y")
+	if err != nil || last.Value != 441. || last.Revision != 5 {
+		t.Fatal(last, err)
 	}
 }

@@ -212,7 +212,7 @@ func TestMiddlewareExternalRequests(t *testing.T) {
 		}
 		batch = append(batch, g.Resolution{ID: req.ID, Value: v})
 	}
-	done, err := rt.ResumeWith(t.Context(), out.Snapshot, batch)
+	done, err := restoreCell(t, rt, out.Snapshot).ResumeWith(t.Context(), batch)
 	if err != nil || fmt.Sprint(done.Value) != "[demo:1 blocked demo:3]" || effects != 2 {
 		t.Fatal(done.Value, err, effects)
 	}

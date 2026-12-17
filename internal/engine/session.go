@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -13,8 +14,13 @@ import (
 var ErrSessionBusy = errors.New("session is busy")
 
 type sessionState struct {
-	Env     int
-	Sources []string
+	Base             int
+	Changed          []int
+	UnixMilli        int64
+	Random, Revision uint64
+	CallBase         int
+	Env              int
+	Sources          []string
 }
 
 // Session runs one cell at a time in a private lexical environment.
@@ -31,17 +37,25 @@ type Binding struct {
 	Type string
 }
 
-func NewSession(limits Limits, hosts map[string]Host, options Options, image Bootstrap) *Session {
+func NewSession(limits Limits, hosts map[string]Host, options Options, image Bootstrap, opts SessionOptions) *Session {
 	m := &machine{limits: limits.defaults(), hosts: hosts, state: &state{Options: options, Heap: []*object{nil}}}
 	s := &Session{vm: m}
-	s.initErr = m.initSession(image)
+	if !validMillis(opts.UnixMilli) {
+		s.initErr = ErrClock
+		return s
+	}
+	m.ID = opts.RunID
+	if m.ID == "" {
+		m.ID = rand.Text()
+	}
+	s.initErr = m.initSession(image, opts)
 	if s.initErr != nil {
 		m.arena.close()
 	}
 	return s
 }
 
-func (m *machine) initSession(image Bootstrap) (err error) {
+func (m *machine) initSession(image Bootstrap, opts SessionOptions) (err error) {
 	defer trap(&err)
 	if err = m.bootstrap(image); err != nil {
 		return err
@@ -52,7 +66,7 @@ func (m *machine) initSession(image Bootstrap) (err error) {
 			return err
 		}
 	}
-	m.Session = &sessionState{Env: m.Tasks[0].frame().Env}
+	m.Session = &sessionState{UnixMilli: opts.UnixMilli, Random: opts.Seed, Env: m.Tasks[0].frame().Env}
 	m.Tasks = nil
 	m.Instructions = 0
 	return nil
@@ -63,8 +77,11 @@ func (m *machine) sourceAt(pc int) string {
 	if m.Session == nil {
 		return m.Source
 	}
-	i := sort.Search(len(m.cellEnds), func(i int) bool { return m.cellEnds[i] > pc })
-	return m.Session.Sources[i]
+	return m.Session.Sources[m.cellIndex(pc)]
+}
+
+func (m *machine) cellIndex(pc int) int {
+	return sort.Search(len(m.cellEnds), func(i int) bool { return m.cellEnds[i] > pc })
 }
 
 func (m *machine) appendCode(code []instruction) {
@@ -72,19 +89,20 @@ func (m *machine) appendCode(code []instruction) {
 	m.cellEnds = append(m.cellEnds, len(library)+len(m.code))
 }
 
-// Eval returns the last expression or explicit return. Runtime failures leave
+// Eval starts a cell and runs until it returns, fails or blocks on an external call.
+// A suspended cell must be resumed before evaluating another. Runtime failures leave
 // completed mutations in place. Instruction, host and timeout limits restart
 // each cell; the allocation budget includes retained source and bytecode.
-func (s *Session) Eval(ctx context.Context, source string) (Result, error) {
-	if !s.busy.CompareAndSwap(false, true) {
-		return Result{}, ErrSessionBusy
+func (s *Session) Eval(ctx context.Context, source string) (Outcome, error) {
+	if err := s.acquire(); err != nil {
+		return Outcome{}, err
 	}
 	defer s.busy.Store(false)
-	if s.initErr != nil {
-		return Result{}, s.initErr
+	if len(s.vm.Pending) != 0 {
+		return Outcome{}, ErrSuspended
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return Outcome{}, err
 	}
 	m := s.vm
 	base := len(library) + len(m.code)
@@ -93,50 +111,106 @@ func (s *Session) Eval(ctx context.Context, source string) (Result, error) {
 	}
 	code, err := compileAt(source, base)
 	if err != nil {
-		return Result{}, err
+		return Outcome{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return Outcome{}, err
 	}
 	// Like heap objects, instructions have a fixed logical allocation cost.
 	const instructionBytes = 192
 	cost := len(source) + instructionBytes*len(code)
 	if cost > m.limits.MaxHeapBytes-m.Allocated {
-		return Result{}, ErrHeapLimit
+		return Outcome{}, ErrHeapLimit
 	}
 	m.charge(cost)
 	m.Session.Sources = append(m.Session.Sources, source)
 	m.appendCode(code)
 	env := m.Session.Env
 	m.Tasks = append(m.Tasks, &task{Frames: []frame{{PC: base, Env: env, Local: env}}})
-	m.ID = rand.Text()
-	m.done, m.result = false, value{}
-	result, err := wrap(m).Run(ctx)
-	// Never carry an interrupted stack or a Go invocation into another cell.
-	if err != nil {
-		tasks := m.Tasks
-		m.Tasks = nil
-		for _, t := range tasks {
-			if t.Promise != 0 {
-				m.settle(t.Promise, str("cell interrupted"), true)
-			}
-		}
-	}
-	for _, call := range m.Pending {
-		m.settle(call.Promise, str("cell interrupted"), true)
-	}
-	m.Pending, m.Deferred, m.Logs = nil, nil, nil
+	m.Session.CallBase += m.Calls
 	m.Instructions, m.Calls = 0, 0
-	return result, err
+	m.done, m.result = false, value{}
+	return m.advance(ctx)
 }
 
-// LastType distinguishes undefined from null even though both export as nil.
-func (s *Session) LastType() string {
-	if !s.busy.CompareAndSwap(false, true) {
-		return ""
+// ResumeWith settles an ordered, nonempty subset of outstanding requests.
+func (s *Session) ResumeWith(ctx context.Context, batch []Resolution) (Outcome, error) {
+	return s.resume(ctx, nil, batch)
+}
+
+// ResumeAt advances logical time before the cell continues.
+func (s *Session) ResumeAt(ctx context.Context, unixMilli int64, batch []Resolution) (Outcome, error) {
+	return s.resume(ctx, &unixMilli, batch)
+}
+
+func (s *Session) resume(ctx context.Context, now *int64, batch []Resolution) (Outcome, error) {
+	if err := s.acquire(); err != nil {
+		return Outcome{}, err
 	}
 	defer s.busy.Store(false)
-	return s.vm.describe(s.vm.result)
+	m := s.vm
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
+	if len(m.Pending) == 0 {
+		return Outcome{}, ErrNotSuspended
+	}
+	if now != nil && (!validMillis(*now) || *now < m.Session.UnixMilli) {
+		return Outcome{}, ErrClock
+	}
+	if err := m.applyResolutions(batch); err != nil {
+		return Outcome{}, err
+	}
+	if now != nil {
+		m.Session.UnixMilli = *now
+	}
+	return m.advance(ctx)
+}
+
+func (m *machine) advance(ctx context.Context) (Outcome, error) {
+	m.Session.Revision++
+	result, err := m.run(ctx, nil)
+	out := Outcome{RunID: m.ID, Revision: m.Session.Revision, Logs: slices.Clone(result.Logs)}
+	if err == nil && !m.done {
+		out.Status = Suspended
+		out.Requests, err = m.requests()
+		return out, err
+	}
+	// No detached task may run in a later cell. Reject retained promises so
+	// a subsequent await observes cancellation instead of waiting forever.
+	tasks := m.Tasks
+	m.Tasks = nil
+	for _, t := range tasks {
+		if t.Promise != 0 {
+			m.settle(t.Promise, str("cell interrupted"), true)
+		}
+	}
+	for _, c := range m.Pending {
+		out.Cancelled = append(out.Cancelled, m.callID(c.ID))
+		m.settle(c.Promise, str("cell interrupted"), true)
+	}
+	m.Pending, m.Deferred, m.Logs = nil, nil, nil
+	if err != nil {
+		if !errors.As(err, &out.Error) {
+			return Outcome{}, err
+		}
+		out.Status = Failed
+	} else {
+		out.Status = Completed
+		out.Value = result.Value
+		out.Type = m.describe(m.result)
+	}
+	return out, nil
+}
+
+func (s *Session) acquire() error {
+	if s.initErr != nil {
+		return s.initErr
+	}
+	if !s.busy.CompareAndSwap(false, true) {
+		return ErrSessionBusy
+	}
+	return nil
 }
 
 func (m *machine) describe(v value) string {
@@ -149,16 +223,16 @@ func (m *machine) describe(v value) string {
 	return unary("typeof", v).S
 }
 
-// Bindings returns top-level declarations in binding order while idle.
+// Bindings returns top-level declarations in binding order between transitions.
 func (s *Session) Bindings() []Binding {
-	if !s.busy.CompareAndSwap(false, true) {
+	if s.acquire() != nil {
 		return nil
 	}
 	defer s.busy.Store(false)
-	if s.initErr != nil {
-		return nil
-	}
-	m := s.vm
+	return s.vm.bindings()
+}
+
+func (m *machine) bindings() []Binding {
 	var bindings []Binding
 	o := m.Heap[m.Session.Env]
 	for i, name := range o.Keys {
@@ -174,15 +248,12 @@ func (s *Session) Bindings() []Binding {
 	return bindings
 }
 
-// Save serializes an idle session for trusted storage.
+// Save serializes an idle or suspended session for trusted storage.
 func (s *Session) Save() ([]byte, error) {
-	if !s.busy.CompareAndSwap(false, true) {
-		return nil, ErrSessionBusy
+	if err := s.acquire(); err != nil {
+		return nil, err
 	}
 	defer s.busy.Store(false)
-	if s.initErr != nil {
-		return nil, s.initErr
-	}
 	snap, err := s.vm.snapshot()
 	if err != nil {
 		return nil, err
@@ -191,16 +262,25 @@ func (s *Session) Save() ([]byte, error) {
 }
 
 // RestoreSession rebuilds instruction addresses without evaluating any cell.
-func RestoreSession(data []byte, limits Limits, hosts map[string]Host, options Options) (*Session, error) {
+func RestoreSession(data []byte, limits Limits, hosts map[string]Host, options Options, image Bootstrap) (*Session, error) {
 	limits = limits.defaults()
-	state, err := decodeSnapshot(data, limits, hosts, options, false)
-	if err != nil || state.Session == nil || state.Session.Env <= 1 || state.Session.Env >= len(state.Heap) || len(state.Pending) != 0 {
-		return nil, ErrSnapshot
+	state, err := decodeSnapshot(data, limits, hosts, options, true)
+	if err != nil {
+		return nil, err
 	}
 	m := &machine{limits: limits, hosts: hosts, state: state}
+	if err = m.restoreImage(image); err != nil {
+		m.arena.close()
+		return nil, err
+	}
+	if state.Session.Env <= 1 || state.Session.Env >= len(state.Heap) || (len(state.Tasks) > 0) != (len(state.Pending) > 0) {
+		m.arena.close()
+		return nil, ErrSnapshot
+	}
 	for _, source := range state.Session.Sources {
 		code, err := compileAt(source, len(library)+len(m.code))
 		if err != nil {
+			m.arena.close()
 			return nil, ErrSnapshot
 		}
 		m.appendCode(code)

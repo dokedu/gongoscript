@@ -44,7 +44,7 @@ type InspectionTask struct {
 	Stack         []InspectionFrame
 }
 
-type InspectionLocation struct{ Line, Column int }
+type InspectionLocation struct{ Cell, Line, Column int }
 
 type InspectionFrame struct {
 	InspectionLocation
@@ -83,16 +83,13 @@ func inspectionLimit(n, fallback, ceiling int) int {
 	return min(n, ceiling)
 }
 
-func InspectWith(data []byte, limits Limits, hosts map[string]Host, options Options, image Bootstrap, opts InspectionOptions) (Inspection, error) {
-	if image == nil {
-		image = NewBootstrap(options, hosts)
-	}
-	p, err := restore(data, limits, hosts, options, image)
-	if err != nil {
+// InspectWith previews a session without executing user code or getters.
+func (s *Session) InspectWith(opts InspectionOptions) (Inspection, error) {
+	if err := s.acquire(); err != nil {
 		return Inspection{}, err
 	}
-	m := p.vm
-	defer m.arena.close()
+	defer s.busy.Store(false)
+	m := s.vm
 	i := inspector{m: m, path: make(map[int]bool), InspectionOptions: opts}
 	i.MaxTasks = inspectionLimit(opts.MaxTasks, 16, 128)
 	i.MaxFrames = inspectionLimit(opts.MaxFrames, 32, 256)
@@ -102,7 +99,7 @@ func InspectWith(data []byte, limits Limits, hosts map[string]Host, options Opti
 	i.MaxDepth = inspectionLimit(opts.MaxDepth, 3, 8)
 	i.MaxValues = inspectionLimit(opts.MaxValues, 128, 1024)
 	i.MaxStringBytes = inspectionLimit(opts.MaxStringBytes, 256, 4096)
-	i.out = Inspection{Status: Suspended, Revision: m.Workflow.Revision, UnixMilli: m.Workflow.UnixMilli,
+	i.out = Inspection{Status: m.status(), Revision: m.Session.Revision, UnixMilli: m.Session.UnixMilli,
 		Instructions: m.Instructions, Allocated: m.Allocated, Calls: m.Calls, Limits: m.limits,
 		TaskCount: len(m.Tasks), RequestCount: len(m.Pending),
 		Truncated: len(m.Tasks) > i.MaxTasks || len(m.Pending) > i.MaxRequests}
@@ -110,7 +107,7 @@ func InspectWith(data []byte, limits Limits, hosts map[string]Host, options Opti
 	for _, c := range m.Pending[:min(len(m.Pending), i.MaxRequests)] {
 		r := InspectionRequest{Promise: c.Promise}
 		r.Name = i.clip(c.Name, &r.Truncated)
-		r.ID = i.clip(i.out.RunID+":"+strconv.Itoa(c.ID), &r.Truncated)
+		r.ID = i.clip(m.callID(c.ID), &r.Truncated)
 		if opts.IncludeArguments {
 			// Don't decode an unbounded JSON tree just to display a prefix.
 			r.ArgsJSON = i.clip(string(c.Args[:min(len(c.Args), i.MaxStringBytes+1)]), &r.Truncated)
@@ -137,7 +134,7 @@ func (i *inspector) tasks() {
 	m := i.m
 	// Resolve all selected source offsets in a single pass, even for
 	// recursive calls near the end of a long script.
-	type position struct{ offset, task, frame int }
+	type position struct{ cell, offset, task, frame int }
 	var positions []position
 	for _, t := range m.Tasks[:min(len(m.Tasks), i.MaxTasks)] {
 		task := InspectionTask{Promise: t.Promise, Wait: t.Wait}
@@ -161,18 +158,25 @@ func (i *inspector) tasks() {
 			if i.IncludeLocals {
 				i.locals(f, &frame)
 			}
-			if ins.start >= 0 && ins.start <= len(m.Source) && ins.end > ins.start {
-				positions = append(positions, position{ins.start, len(i.out.Tasks), len(task.Stack)})
+			cell := m.cellIndex(f.PC - 1)
+			if ins.start >= 0 && ins.start <= len(m.Session.Sources[cell]) && ins.end > ins.start {
+				positions = append(positions, position{cell, ins.start, len(i.out.Tasks), len(task.Stack)})
 			}
 			task.Stack = append(task.Stack, frame)
 		}
 		i.out.Tasks = append(i.out.Tasks, task)
 	}
-	slices.SortFunc(positions, func(a, b position) int { return cmp.Compare(a.offset, b.offset) })
-	loc := InspectionLocation{1, 1}
+	slices.SortFunc(positions, func(a, b position) int { return cmp.Or(cmp.Compare(a.cell, b.cell), cmp.Compare(a.offset, b.offset)) })
+	var loc InspectionLocation
+	cell := -1
 	offset := 0
 	for _, p := range positions {
-		for _, r := range m.Source[offset:p.offset] {
+		if cell != p.cell {
+			cell = p.cell
+			offset = 0
+			loc = InspectionLocation{Line: 1, Column: 1, Cell: cell + 1}
+		}
+		for _, r := range m.Session.Sources[cell][offset:p.offset] {
 			switch {
 			case r == '\n':
 				loc.Line++

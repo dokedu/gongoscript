@@ -24,13 +24,14 @@ run the [workflow example](examples/workflow/main.go):
 
 ```sh
 mise install
+mise exec -- go build -o bin/gongoscript-worker ./cmd/gongoscript-worker
 mise exec -- go run ./examples/workflow
 ```
 
 Each worker exits after one step. The parent supplies simulated tool results
 and advances the clock by three days for an approval. The example runs
 without persistent storage or an OS sandbox. See
-[durable workflows](#durable-workflows-experimental) for the Go API.
+[durable sessions](#durable-sessions-experimental) for the Go API.
 
 ## Run a script
 
@@ -121,17 +122,18 @@ if err != nil {
 result, err := restored.Eval(ctx, "x + 1") // result.Value is 43
 ```
 
-Call `Eval` sequentially. Each cell returns its last expression or explicit
-`return` and its own console logs. `Bindings()` lists top-level names and
+Call `Eval` sequentially and check `Outcome.Status` before using its value.
+Each cell returns its last expression or explicit `return` and its own
+console logs. `Bindings()` lists top-level names and
 types without invoking getters. A syntax error leaves the session untouched.
 If execution fails, earlier mutations and host effects still count.
 
-Each session owns its heap. Instructions, host calls and timeout reset per
-cell. The allocation budget includes retained source and bytecode and lasts
-for the whole session, including after restore. Start a fresh session to
-reclaim space. Save only between cells. Restore trusted snapshots with the
-same build, options and host registrations. Restore recompiles the saved
-cells without running them. Use workflows for external requests.
+Each session owns its heap. Instructions and host calls reset per cell,
+not per resume. The timeout applies to each execution slice. The allocation
+budget includes retained source and bytecode and lasts for the whole
+session, including after restore. Start a fresh session to reclaim space.
+Restore trusted snapshots with the same build, options and host
+registrations. Restore recompiles the saved cells without running them.
 
 ## Reuse a script
 
@@ -192,7 +194,7 @@ Both callbacks run synchronously. Keep them fast and safe for concurrent
 use. An idempotent retry resolves the same path again after restoration.
 
 For durable workflows, `g.WithExternalNamespace("tools")` needs no catalog
-in the worker. Use `Start` and `ResumeWith` as below. The script can call
+in the worker. Use `Eval` and `ResumeWith` as below. The script can call
 any path under `tools`. **Authorize the exact `Request.Root` and
 `Request.Path` before dispatch**, since `Name` is a dotted display label:
 
@@ -207,35 +209,59 @@ and each invocation of `Keys` does. For example, the
 limit explicitly. Saving a tool reference stores the path, while outstanding
 requests also retain their arguments.
 
-## Durable workflows (experimental)
+## Durable sessions (experimental)
 
-Declare external tools by name. The script sees promise-returning functions,
-and your application receives requests instead of callbacks.
+An idle session accepts a new cell. If that cell waits for an external
+result, the same session suspends. Supply answers with `ResumeWith` or
+`ResumeAt` until the cell completes or fails. You can save the session
+after any of these transitions.
 
 ```go
-rt := g.New(g.WithExternal("tools.approve"))
-out, err := rt.Start(ctx, `return await tools.approve({invoice: 42})`)
+rt := g.New(g.WithExternalNamespace("tools"))
+s := rt.Session()
+out, err := s.Eval(ctx, `const user = await tools.users.get(42)`)
 if err != nil {
     return err
 }
-if out.Status == g.Suspended {
-    // Persist out.Snapshot and out.Requests together. A fresh worker
-    // with the same build and registrations can run the next line.
-    out, err = rt.ResumeWith(ctx, out.Snapshot, []g.Resolution{
-        {ID: out.Requests[0].ID, Value: true},
-    })
-    if err != nil {
-        return err
-    }
+if out.Status != g.Suspended || len(out.Requests) != 1 {
+    return fmt.Errorf("expected a lookup, got %s", out.Status)
 }
+
+// Store the checkpoint and request together. The next step can run later.
+data, err := s.Save()
+if err != nil {
+    return err
+}
+restored, err := rt.RestoreSession(data)
+if err != nil {
+    return err
+}
+done, err := restored.ResumeWith(ctx, []g.Resolution{
+    {ID: out.Requests[0].ID, Value: map[string]string{"name": "Ada"}},
+})
+if err != nil {
+    return err
+}
+if done.Status != g.Completed {
+    return fmt.Errorf("lookup did not complete: %s", done.Status)
+}
+next, err := restored.Eval(ctx, "user.name") // next.Value is "Ada"
 ```
+
+`Eval` and `ResumeWith` return an `Outcome`. `Save` is explicit in Go.
+A [worker](docs/workers.md) saves automatically because the process exits
+after each operation. Its `Step` contains both the outcome and the next
+snapshot. Pass that snapshot to `Eval` for a new cell or `ResumeWith` for
+a blocked cell. `Execute` runs a one-off script without a session.
 
 - `Completed` carries the return value. `Failed` carries an uncaught script
   failure. Check the Go error first for compilation, invalid input, limits,
   cancellation and snapshot errors. Logs accumulate across resumes.
 - `Suspended` means no task can run until the host supplies a result.
   `Requests` includes **all outstanding requests**, in creation order.
-  `Inspect(snapshot)` reads them and the run's counters without executing code.
+  `s.Inspect()` shows the session status (`Idle` or `Suspended`), bindings,
+  outstanding requests and counters. `Eval` returns `ErrSuspended` if a cell
+  is waiting. Resuming an idle session returns `ErrNotSuspended`.
 - Resolve one or more requests in the order events arrived. Each resolution
   has an ID and either a JSON-compatible value (nil means null) or an
   `Error` such as `&g.Failure{Kind: "Denied", Message: "not approved"}`.
@@ -244,14 +270,14 @@ if out.Status == g.Suspended {
 - On completion or failure, `Cancelled` lists unresolved call IDs, including
   losing races. The application owns cancellation. Await every required
   effect: a call abandoned before suspension is never dispatched.
-- Use `StartWith(ctx, source, g.WorkflowOptions{RunID: id, UnixMilli: ms, Seed: seed})`
+- Use `rt.SessionWith(g.SessionOptions{RunID: id, UnixMilli: ms, Seed: seed})`
   to replay with the same inputs. Defaults are a new run ID, the Unix epoch
-  and seed zero. `ResumeAt(ctx, snapshot, ms, resolutions)` advances logical
+  and seed zero. `s.ResumeAt(ctx, ms, resolutions)` advances logical
   time monotonically. `ResumeWith` keeps it fixed. The VM persists the
   `Math.random()` stream and rejects cryptographic randomness. Request that
-  externally when needed. Go callbacks run locally in call order; only
-  register deterministic computations in this mode. Timeouts apply per
-  slice. Instruction, allocation and host-call counts carry over.
+  externally when needed. Async Go callbacks can overlap. The VM delivers
+  their results in call order and waits for local work before yielding. Use external
+  requests for work that needs to survive a restart.
 - Store snapshots in trusted storage. Use a unique run ID per execution,
   deduplicate effects by request ID, and compare the stored revision before
   committing a transition. Two workers can resume the same bytes. The VM
@@ -272,7 +298,10 @@ if out.Status == g.Suspended {
   tool results with `Record`. Use `Replay` to verify the run or `Branch` to
   try a different answer under a fresh run ID. Neither dispatches tools.
 
-## Suspend and resume
+## Manually suspend a one-shot program
+
+For interruption mid-computation, use `Program`. Its snapshots are separate
+from session checkpoints.
 
 1. Compile with `rt.Program(source)` and start `p.Run(ctx)` in a goroutine.
 2. Call `p.Suspend(ctx)` while it runs. On success, `Run` returns `ErrSuspended`.

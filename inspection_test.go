@@ -33,7 +33,7 @@ async function outer() {
   return await inner({price:40});
 }
 await outer()`, 1)
-	info, err := rt.InspectWith(o.Snapshot, g.InspectionOptions{})
+	info, err := restoreCell(t, rt, o.Snapshot).InspectWith(g.InspectionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,11 +41,11 @@ await outer()`, 1)
 	if bytes.Contains(b, []byte("private")) || info.Requests[0].ArgsJSON != "" || info.Tasks[0].Stack[0].Locals != nil {
 		t.Fatalf("default disclosure: %s", b)
 	}
-	info, err = rt.InspectWith(o.Snapshot, g.InspectionOptions{IncludeLocals: true, IncludeArguments: true})
+	info, err = restoreCell(t, rt, o.Snapshot).InspectWith(g.InspectionOptions{IncludeLocals: true, IncludeArguments: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := rt.Inspect(o.Snapshot)
+	old, err := restoreCell(t, rt, o.Snapshot).Inspect()
 	if err != nil || info.Status != g.Suspended || info.Limits.MaxHostCalls != 7 || info.Calls != 1 || info.Instructions != old.Instructions || info.Allocated != old.Allocated || info.Truncated || info.TaskCount != 3 || info.RequestCount != 1 {
 		t.Fatalf("%+v %v", info, err)
 	}
@@ -61,7 +61,7 @@ await outer()`, 1)
 		}
 		wait = task.Promise
 	}
-	if wait != 0 || info.Location != (g.InspectionLocation{Line: 4, Column: 10}) {
+	if wait != 0 || info.Location != (g.InspectionLocation{Cell: 1, Line: 4, Column: 10}) {
 		t.Fatalf("%+v", info)
 	}
 	locals := info.Tasks[0].Stack[0].Locals
@@ -81,7 +81,7 @@ func TestInspectWithNoEvaluation(t *testing.T) {
  count + Math.extra`, 1)
 	original := bytes.Clone(o.Snapshot)
 	opts := g.InspectionOptions{IncludeLocals: true, MaxEntries: 64}
-	info, err := rt.InspectWith(o.Snapshot, opts)
+	info, err := restoreCell(t, rt, o.Snapshot).InspectWith(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,19 +94,19 @@ func TestInspectWithNoEvaluation(t *testing.T) {
 		t.Fatal(obj)
 	}
 	obj.Children[0].Kind = "changed"
-	again, err := rt.InspectWith(o.Snapshot, opts)
+	again, err := restoreCell(t, rt, o.Snapshot).InspectWith(opts)
 	if err != nil || !bytes.Equal(original, o.Snapshot) || inspectionValue(t, again.Tasks[0].Stack[0].Locals, "obj").Children[0].Kind == "changed" {
 		t.Fatal("inspection was not isolated", err)
 	}
-	done, err := rt.ResumeWith(t.Context(), o.Snapshot, []g.Resolution{{ID: o.Requests[0].ID}})
+	done, err := restoreCell(t, rt, o.Snapshot).ResumeWith(t.Context(), []g.Resolution{{ID: o.Requests[0].ID}})
 	if err != nil || done.Value != float64(17) {
 		t.Fatal(done, err)
 	}
-	if _, err := g.New().InspectWith(o.Snapshot, opts); !errors.Is(err, g.ErrSnapshot) {
+	if _, err := g.New().RestoreSession(o.Snapshot); !errors.Is(err, g.ErrSnapshot) {
 		t.Fatal(err)
 	}
 	original[0] ^= 1
-	if _, err := rt.InspectWith(original, opts); !errors.Is(err, g.ErrSnapshot) {
+	if _, err := rt.RestoreSession(original); !errors.Is(err, g.ErrSnapshot) {
 		t.Fatal(err)
 	}
 }
@@ -118,7 +118,7 @@ func TestInspectWithBounds(t *testing.T) {
  const deep={a:{b:{c:1}}};
  wait(big); await wait(2)`, 2)
 	opts := g.InspectionOptions{IncludeLocals: true, IncludeArguments: true, MaxRequests: 1, MaxEntries: 2, MaxDepth: 1, MaxStringBytes: 9}
-	info, err := rt.InspectWith(o.Snapshot, opts)
+	info, err := restoreCell(t, rt, o.Snapshot).InspectWith(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestInspectWithBounds(t *testing.T) {
 		t.Fatal(locals)
 	}
 	opts.MaxValues = 3
-	info, err = rt.InspectWith(o.Snapshot, opts)
+	info, err = restoreCell(t, rt, o.Snapshot).InspectWith(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestInspectWithFrameLimits(t *testing.T) {
    { const y="inside"; /*😀*/ await pause(); }
  }
  await f()`, 1)
-	info, err := rt.InspectWith(o.Snapshot, g.InspectionOptions{IncludeLocals: true, MaxFrames: 1})
+	info, err := restoreCell(t, rt, o.Snapshot).InspectWith(g.InspectionOptions{IncludeLocals: true, MaxFrames: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestInspectWithFrameLimits(t *testing.T) {
 			t.Fatal("included captured scope")
 		}
 	}
-	limited, err := rt.InspectWith(o.Snapshot, g.InspectionOptions{IncludeLocals: true, MaxTasks: 1, MaxLocals: 1})
+	limited, err := restoreCell(t, rt, o.Snapshot).InspectWith(g.InspectionOptions{IncludeLocals: true, MaxTasks: 1, MaxLocals: 1})
 	if err != nil || !limited.Truncated || len(limited.Tasks) != 1 || len(limited.Tasks[0].Stack[0].Locals) != 1 || limited.Requests[0].ArgsJSON != "" {
 		t.Fatal(limited, err)
 	}

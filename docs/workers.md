@@ -19,6 +19,7 @@ Import `github.com/dokedu/gongoscript` as `g` and
 ```go
 c := worker.Client{
     Path: "/opt/gongoscript-worker",
+    Options: g.SessionOptions{RunID: "order-17", UnixMilli: 1000},
     Timeout: 3 * time.Second,
     Policy: worker.Policy{
         Limits: g.Limits{MaxInstructions: 100_000, MaxHostCalls: 8},
@@ -27,8 +28,7 @@ c := worker.Client{
     },
 }
 
-out, err := c.StartWith(ctx, `return await tools.catalog.lookup("sku-1")`,
-    g.WorkflowOptions{RunID: "order-17", UnixMilli: 1000})
+out, err := c.Eval(ctx, nil, `const item = await tools.catalog.lookup("sku-1"); item`)
 if err != nil {
     return err
 }
@@ -49,11 +49,16 @@ if done.Status != g.Completed {
     return fmt.Errorf("unexpected workflow status: %v", done.Status)
 }
 fmt.Println(done.Value)
+next, err := c.Eval(ctx, done.Snapshot, `item.toUpperCase()`)
+if err != nil { return err }
+fmt.Println(next.Value) // IN STOCK
 ```
 
-`Execute` returns a `g.Result`. Use `Start` or `StartWith` for external
-requests. `ResumeWith` applies a batch in order; `ResumeAt` also advances
-logical time. `Inspect(ctx, snapshot)` returns `g.StateInfo`. Use `InspectWith(ctx, snapshot, opts)` for bounded stack and value previews.
+`Execute` returns a `g.Result`. Use `Eval(ctx, nil, source)` to start a session.
+`Eval(ctx, snapshot, source)` runs another cell in a saved idle session.
+Both evaluation and resume return a `worker.Step` with a snapshot, even
+after completion or a script failure. Only the first cell uses `Client.Options`. `ResumeWith` applies a batch in order; `ResumeAt` also advances
+logical time. `Inspect(ctx, snapshot)` returns `g.StateInfo`, including bindings. Use `InspectWith(ctx, snapshot, opts)` for bounded stack and value previews.
 A workflow script failure can return `g.Failed` with `Outcome.Error` and a nil Go error.
 Use `errors.Is` for VM limits, snapshot and resolution errors, context errors,
 `worker.ErrProtocol` and `worker.ErrTooLarge`. `errors.As` recovers
@@ -83,7 +88,7 @@ as `float64`.
 | `op` | Fields | Reply key |
 | --- | --- | --- |
 | `execute` | `source` | `result` |
-| `start` | `source`, optional `options` (`RunID`, `UnixMilli`, `Seed`) | `outcome` |
+| `eval` | `source`, optional `options` (`RunID`, `UnixMilli`, `Seed`) for a new session or `snapshot` for an idle one | `outcome` |
 | `resume` | `snapshot`, `batch` (entries with `ID` and `Value` or `Error`), optional `unixMilli` | `outcome` |
 | `inspect` | `snapshot` | `state` |
 | `inspect` | `snapshot`, `preview` ([inspection options](inspection.md)) | `inspection` |

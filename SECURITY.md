@@ -14,12 +14,12 @@ estimates work and doesn't cap process memory.
 
 Host callbacks run with the Go application's privileges. Validate arguments
 and authorize each operation in the host, including requests returned by
-`Start` and `ResumeWith`. A request ID identifies a call; it grants no access.
+`Eval` and `ResumeWith`. A request ID identifies a call; it grants no access.
 
 ## Handling snapshots
 
 Snapshots contain source code, arguments and live program data. Treat them
-as sensitive. Only pass trusted bytes to `Inspect`, `Resume` and `ResumeWith`.
+as sensitive. Only pass trusted bytes to `RestoreSession`, `Resume` and the worker client.
 The checksum detects corruption, but anyone who changes a snapshot can
 recompute it. Keep snapshots in trusted storage and verify ownership before
 resuming a workflow.

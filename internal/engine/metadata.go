@@ -148,8 +148,8 @@ func (m *machine) metadataMath(k string, args []value) (value, bool) {
 	uint32arg := func(x value) uint32 { return uint32(int64(math.Mod(m.numericFloat(x), 1<<32))) }
 	switch k {
 	case "random":
-		if m.Workflow != nil {
-			return num(m.Workflow.random()), true
+		if m.Session != nil {
+			return num(m.Session.random()), true
 		}
 		return num(rand.Float64()), true
 	case "atan2":

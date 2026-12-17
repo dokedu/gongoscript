@@ -80,8 +80,8 @@ func (m *machine) console(method string, args []value) {
 		k := "time:" + label
 		start := state.Props[k]
 		var now float64
-		if m.Workflow != nil {
-			now = float64(m.Workflow.UnixMilli) * 1000
+		if m.Session != nil {
+			now = float64(m.Session.UnixMilli) * 1000
 		} else {
 			now = float64(time.Now().UnixMicro())
 		}

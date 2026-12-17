@@ -12,7 +12,6 @@ import (
 // state contains everything required to continue execution. Only the VM owner mutates it.
 type state struct {
 	Session                        *sessionState
-	Workflow                       *workflowState
 	Templates                      map[int]value
 	Options                        Options
 	Deferred                       []int

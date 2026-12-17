@@ -21,7 +21,8 @@ type Client struct {
 	Path    string
 	Args    []string
 	Policy  Policy
-	Timeout time.Duration // wall time per child, default five seconds
+	Options g.SessionOptions // initial identity, time and seed; ignored on restore
+	Timeout time.Duration    // wall time per child, default five seconds
 }
 
 func (c Client) Execute(ctx context.Context, source string) (g.Result, error) {
@@ -30,28 +31,30 @@ func (c Client) Execute(ctx context.Context, source string) (g.Result, error) {
 	return result, err
 }
 
-func (c Client) Start(ctx context.Context, source string) (g.Outcome, error) {
-	return c.StartWith(ctx, source, g.WorkflowOptions{})
-}
-
-func (c Client) StartWith(ctx context.Context, source string, opts g.WorkflowOptions) (g.Outcome, error) {
-	var o g.Outcome
-	err := c.call(ctx, request{Op: "start", Source: &source, Options: &opts}, &o)
-	return o, err
+// Eval starts a session when snapshot is nil, or evaluates the next cell
+// of an idle session. The returned snapshot belongs to the new revision.
+func (c Client) Eval(ctx context.Context, snapshot []byte, source string) (Step, error) {
+	q := request{Op: "eval", Snapshot: snapshot, Source: &source}
+	if snapshot == nil {
+		q.Options = &c.Options
+	}
+	var step Step
+	err := c.call(ctx, q, &step)
+	return step, err
 }
 
 // ResumeWith applies an ordered batch to a trusted snapshot.
-func (c Client) ResumeWith(ctx context.Context, snapshot []byte, batch []g.Resolution) (g.Outcome, error) {
+func (c Client) ResumeWith(ctx context.Context, snapshot []byte, batch []g.Resolution) (Step, error) {
 	return c.resume(ctx, snapshot, batch, nil)
 }
 
-// ResumeAt advances a trusted workflow's clock before applying the batch.
-func (c Client) ResumeAt(ctx context.Context, snapshot []byte, unixMilli int64, batch []g.Resolution) (g.Outcome, error) {
+// ResumeAt advances a trusted session's clock before applying the batch.
+func (c Client) ResumeAt(ctx context.Context, snapshot []byte, unixMilli int64, batch []g.Resolution) (Step, error) {
 	return c.resume(ctx, snapshot, batch, &unixMilli)
 }
 
-func (c Client) resume(ctx context.Context, snapshot []byte, batch []g.Resolution, now *int64) (g.Outcome, error) {
-	var o g.Outcome
+func (c Client) resume(ctx context.Context, snapshot []byte, batch []g.Resolution, now *int64) (Step, error) {
+	var o Step
 	err := c.call(ctx, request{Op: "resume", Snapshot: snapshot, Batch: batch, UnixMilli: now}, &o)
 	return o, err
 }
@@ -134,7 +137,7 @@ func (c Client) call(ctx context.Context, q request, dst any) error {
 			return ErrProtocol
 		}
 		*d = *reply.Result
-	case *g.Outcome:
+	case *Step:
 		if reply.Outcome == nil {
 			return ErrProtocol
 		}
