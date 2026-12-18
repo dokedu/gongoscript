@@ -1,6 +1,6 @@
-# Gongoscript
+# GongoScript
 
-Gongoscript is a pure Go interpreter for a subset of JavaScript. When a
+GongoScript is a pure Go interpreter for a subset of JavaScript. When a
 script waits for an external result, you can save its state, stop the
 process and resume it later in another process running the same build.
 
@@ -310,7 +310,7 @@ from session checkpoints.
    then `Run(ctx)` on the returned program.
 
 A pending call blocks suspension unless you mark it `Idempotent`. In that case
-Gongoscript cancels its context and retries it on resume. Use `CallKey(ctx)` to
+GongoScript cancels its context and retries it on resume. Use `CallKey(ctx)` to
 deduplicate retries. `TestCrossProcessResume` shows the full flow.
 
 Only restore snapshots from trusted storage. They contain source and runtime
